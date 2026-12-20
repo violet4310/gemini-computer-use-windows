@@ -286,7 +286,20 @@ class Gemini:
         return [e for e in links if e.CachedName == title]
 
     def delete_chat(self, title: str, prefer_open: bool = False) -> bool:
-        """Delete one chat with this title from the sidebar (its menu → 删除 → confirm)."""
+        """Delete one chat with this title from the sidebar (its menu → 删除 → confirm).
+        Tries up to three times: right after a reply the list may still be re-sorting, and
+        then an attempt stops before clicking anything."""
+        start = len(self._chat_links(title))
+        for attempt in range(3):
+            if attempt:
+                time.sleep(2)
+            if self._delete_once(title, prefer_open):
+                return True
+            if start and len(self._chat_links(title)) < start:
+                return True
+        return False
+
+    def _delete_once(self, title: str, prefer_open: bool) -> bool:
         links = self._chat_links(title)
         if not links:
             return False
@@ -381,12 +394,31 @@ class Gemini:
             if before and before != self.win.hwnd:
                 winapi.focus_window(before)
 
+    def nudge(self) -> None:
+        """In the background Gemini sometimes stops updating its page (most often while
+        another window covers it completely): the answer is ready but never shows.
+        Raising the window is not enough; focusing it usually is, and input always was.
+        So: focus it, move the mouse over the chat for a moment, then give the mouse and
+        the focus back."""
+        prev, cursor = winapi.foreground(), winapi.cursor_pos()
+        winapi.focus_window(self.win.hwnd)
+        time.sleep(0.3)
+        left, top, right, bottom = winapi.window_rect(self.win.hwnd)
+        for k in range(6):
+            winapi.move(left + (right - left) * 3 // 5 + 15 * k, top + (bottom - top) // 2 + 10 * k)
+            time.sleep(0.15)
+        time.sleep(0.8)
+        winapi.move(*cursor)
+        if prev and prev != self.win.hwnd:
+            winapi.focus_window(prev)
+
     def wait_reply(self, n_before: int, timeout: float) -> str:
         # Done = a new reply with real text, no "停止回答" button, and the text unchanged
         # for a while. (While a model is still thinking the reply is empty and some
         # modes show no stop button, so "no stop button" alone is not enough.)
         start = time.time()
         last_text, same_since = None, None
+        changed_at, nudged_at = start, 0.0
         while time.time() - start < timeout:
             time.sleep(2)
             try:
@@ -400,12 +432,45 @@ class Gemini:
             if len(reps) <= n_before and not busy and time.time() - start > 300:
                 raise AskError("Gemini did not start answering (was the question sent?).")
             real = text.replace("\ufffc", "").strip()
+            now = time.time()
+            if text != last_text:
+                changed_at = now
+            elif ((busy or not real) and now - changed_at >= 15 and now - nudged_at >= 45
+                  and winapi.top_level(winapi.foreground()) != self.win.hwnd
+                  and not _tool_call_running() and winapi.idle_seconds() >= 10):
+                # No tool call running and no input for 10 s: neither Gemini's own work
+                # nor someone typing at the PC is interrupted.
+                print("[Gemini seemed stuck in the background: brought it up for a moment]", file=sys.stderr)
+                self.nudge()
+                nudged_at = time.time()
             if busy or not real or text != last_text:
                 last_text, same_since = text, time.time()
                 continue
             if time.time() - same_since >= 8:
                 return text
         raise AskError("No complete reply after %d s." % timeout)
+
+
+ACTIONS_LOG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state", "actions.log")
+
+
+def _tool_call_running() -> bool:
+    """True when the computer-use server has started a tool call that has not finished:
+    the last line of its log is the call itself, not its result."""
+    try:
+        with open(ACTIONS_LOG, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 4000))
+            lines = [ln for ln in f.read().decode("utf-8", "replace").splitlines() if ln.strip()]
+    except OSError:
+        return False
+    if not (lines and " CALL " in lines[-1]):
+        return False
+    try:  # an observe call from an older server version logged no result line
+        started = time.mktime(time.strptime(lines[-1][:19], "%Y-%m-%d %H:%M:%S"))
+    except ValueError:
+        return True
+    return time.time() - started < 90
 
 
 def _looks_garbled(text: str) -> bool:

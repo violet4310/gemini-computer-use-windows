@@ -410,6 +410,18 @@ def top_level(hwnd) -> int:
     return user32.GetAncestor(hwnd, 2) or hwnd  # GA_ROOT
 
 
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
+def idle_seconds() -> float:
+    """Seconds since the last keyboard or mouse input (real or sent by a program)."""
+    info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+    if not user32.GetLastInputInfo(ctypes.byref(info)):
+        return 0.0
+    return ((kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
+
+
 def window_at(x: int, y: int) -> int:
     h = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
     return top_level(h) if h else 0

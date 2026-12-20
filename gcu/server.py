@@ -146,12 +146,16 @@ def build() -> MCPServer:
     ) -> str:
         """Describe the screen as text: open windows, then the controls and text of the active window, each numbered [n] with its centre @(x,y). Call this first, and whenever you are unsure what is on screen."""
         log("CALL observe %s" % json.dumps({"window": window, "whole_screen": whole_screen}, ensure_ascii=False))
+        t0 = time.time()
         try:
             desktop.guard()
-            return await desktop.call(
+            text = await desktop.call(
                 desktop.observe_text, window, "screen" if whole_screen else "window", max(10, min(max_items, 400)), wait_seconds
             )
+            log("  ok (%.1fs): observed" % (time.time() - t0))
+            return text
         except ActionError as ex:
+            log("  refused: %s" % ex)
             return "NOT DONE: %s" % ex
 
     @mcp.tool()

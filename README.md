@@ -137,6 +137,7 @@ gsa --task Desktop --cleanup "读一下 Desktop 里某个文件夹的 README，�
 - `--cleanup` 读完回答就删掉这个对话；`--delete-chat 标题` 按标题删对话
 - 粘贴问题时 Gemini 窗口会到前面约一秒，然后切回原窗口
 - Gemini 用久了会弹出"休息一下"提醒盖住整个窗口，`gsa` 和 `look` 会自动点"知道了"；聊天搜索面板开着时，`gsa` 会先关掉它
+- Gemini 在后台时有时会停止刷新界面（被最大化的浏览器等完全盖住时最常见）：回答其实已经生成好了，却一直显示不出来。`gsa` 等待时如果回答 15 秒没有变化，会把 Gemini 切到前面、鼠标在上面划过一下，再把焦点和鼠标位置还原。只在没有工具调用在执行、并且 10 秒内没有任何键鼠输入时才这样做，以免打断 Gemini 的操作或你正在打字
 - 在 PowerShell 里，问题里不要用中文双引号“”（PowerShell 会把它当成字符串的引号，把问题拆开），可以用「」，或者把问题放进文件用 `--file`
 - Windows PowerShell 5.1 往程序传管道数据默认用 ASCII，中文会变成问号。用 `... | gsa -` 之前先运行 `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`；`gsa` 发现问题变成一串问号时会拒绝发送
 - 实测（2026-12-20）：**建议用任务模式**（`--task`），Carbon、Neon、氦都能正常操作电脑。普通对话里不稳定：Carbon 有时连"1 加 1 等于几"都拒答，Neon 和 Carbon 遇到电脑自动化代码会把回答换成"我只是一个语言模型…"，氦偶尔会说"没有可用的工具"
@@ -308,6 +309,7 @@ The Gemini window comes to the front for about a second while the question is pa
 Notes:
 
 - After long use Gemini may cover its window with a "休息一下" (take a break) reminder. `gsa` and `look` close it ("知道了"). If the chat search panel is open, `gsa` closes it first.
+- In the background, Gemini sometimes stops updating its page, most often while another window (a maximized browser, say) covers it completely. The answer is ready but never shows. If the answer has not changed for 15 s while `gsa` waits, it brings Gemini to the front, moves the mouse over it for a moment, then gives the focus and the mouse back. It does this only when no tool call is running and there has been no keyboard or mouse input for 10 s, so neither Gemini's work nor your typing is interrupted.
 - In PowerShell, don't put Chinese curly quotes (“”) in the question: PowerShell treats them as string quotes and splits the question. Use 「」, or put the question in a file and pass `--file`.
 - Windows PowerShell 5.1 pipes text to programs as ASCII, which turns Chinese into question marks. Before `... | gsa -`, run `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`. If a question arrives as a row of question marks, `gsa` refuses to send it.
 - Tested on 2026-12-20: **use task mode** (`--task`). In task mode Carbon, Neon and 氦 all operated the computer correctly. Normal chats were unreliable:
