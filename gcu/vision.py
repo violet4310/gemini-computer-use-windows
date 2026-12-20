@@ -3,15 +3,15 @@
 Gemini drops pictures that a tool returns, and it cannot open image links. It
 does see pictures pasted into its own chat. So `look` queues a screenshot and
 gives the model a short code to put in its reply. The Gemini window on this PC
-then finds the chat that holds the code (the open chat, or else through
-Gemini's own chat search), waits until the reply has ended, captures the
+then finds the chat that holds the code (the open chat, else through Gemini's
+own chat search, else by opening the recent chats in the sidebar, pinned ones
+included), waits until the reply has ended, captures the
 screen, labels it with the item numbers of a fresh observation and pixel
 rulers, and pastes it into that chat as the next message. The model continues
 the task in its next reply, seeing the picture.
 
 A screenshot only ever goes into a chat that shows its code. If no chat on this
-PC does (a chat started on the phone may never appear in the PC app), nothing is
-posted, and the next tool result tells the model so.
+PC does, nothing is posted, and the next tool result tells the model so.
 
 Limits: at most MAX_POSTS screenshots per 10 minutes; nothing is posted while
 control is paused or while the person has unsent text in Gemini's input box.
@@ -43,6 +43,9 @@ BREAK_TEXT = "你已经与 Gemini 聊了好一会儿"  # "休息一下" reminder
 CODE_WORD = "截图码"
 MAX_POSTS = 30
 SEARCH = "搜索对话内容"  # Gemini's chat search (button, then the search box)
+CHAT_LIST = "近期对话"  # sidebar group that lists the chats
+PINNED = "固定的对话"  # marker of a pinned chat in that list
+SCAN_CHATS = 8  # how many sidebar chats to open when search does not find the code
 FIND_TIMEOUT = 180  # seconds to look for the chat with the code
 UIA_BUTTON, UIA_EDIT, UIA_LINK, UIA_TEXT = 50000, 50004, 50005, 50020
 UIA_NAME, UIA_TYPE, UIA_INVOKE = 30005, 30003, 10000
@@ -139,7 +142,9 @@ class ScreenPoster:
             elif state == "other":
                 ready_since = None
                 if now >= next_search:
-                    if self._on_worker(self._search_chat):
+                    # Search first. Gemini's search can lag behind a reply by many
+                    # minutes, so then open the recent chats one by one.
+                    if self._on_worker(self._search_chat) or self._on_worker(self._scan_chats):
                         continue  # the code chat is open now: wait for its reply to end
                     next_search = time.time() + 25
             time.sleep(1.0)
@@ -203,6 +208,46 @@ class ScreenPoster:
                 time.sleep(1.5)
                 return True
         return False
+
+    def _chat_links(self, hwnd):
+        """Sidebar chat links, most likely first: the list shows pinned chats, then the
+        others, each part by recent activity; take one from each part in turn."""
+        groups = self._find_all(self._root(hwnd), UIA_NAME, CHAT_LIST)
+        if not groups:
+            return []
+        links = self._find_all(groups[0], UIA_TYPE, UIA_LINK)
+        marks = [e.CachedBoundingRectangle for e in self._find_all(groups[0], UIA_NAME, PINNED)]
+        pinned, others = [], []
+        for e in links:
+            r = e.CachedBoundingRectangle
+            is_pinned = any(r.top <= (m.top + m.bottom) // 2 <= r.bottom for m in marks)
+            (pinned if is_pinned else others).append(e)
+        order = []
+        for i in range(max(len(pinned), len(others))):
+            order += [part[i] for part in (pinned, others) if i < len(part)]
+        return order
+
+    def _scan_chats(self) -> bool:
+        """Open the recent chats one by one until one shows the code."""
+        try:
+            g = self._gemini()
+            if g is None or self.d.pause.check():
+                return False
+            for e in self._chat_links(g.hwnd)[:SCAN_CHATS]:
+                if self.d.pause.check():
+                    return False
+                try:
+                    e.GetCurrentPattern(UIA_INVOKE).QueryInterface(self.d.uia.mod.IUIAutomationInvokePattern).Invoke()
+                except Exception:  # noqa: BLE001
+                    continue
+                for _ in range(8):
+                    time.sleep(0.5)
+                    if self._code in self._chat_text(g.hwnd):
+                        self.log("LOOK found code %s in chat \"%s\"" % (self._code, e.CachedName))
+                        return True
+            return False
+        except TRANSIENT:
+            return False  # scanned again later
 
     def _click_el(self, e) -> None:
         r = e.CachedBoundingRectangle
