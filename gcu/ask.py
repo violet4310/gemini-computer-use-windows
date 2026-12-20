@@ -419,7 +419,8 @@ class Gemini:
         start = time.time()
         last_text, same_since = None, None
         changed_at, nudged_at = start, 0.0
-        while time.time() - start < timeout:
+        limit = timeout if timeout > 0 else float("inf")  # 0 = no limit
+        while time.time() - start < limit:
             time.sleep(2)
             try:
                 self.dismiss_break()
@@ -448,7 +449,8 @@ class Gemini:
                 continue
             if time.time() - same_since >= 8:
                 return text
-        raise AskError("No complete reply after %d s." % timeout)
+        raise AskError("No complete reply after %d s. Gemini may still be working: the chat stays open "
+                       "in the Gemini window." % timeout)
 
 
 ACTIONS_LOG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state", "actions.log")
@@ -522,7 +524,8 @@ def main(argv=None) -> int:
     ap.add_argument("--file", action="append", default=[], help="add a text file to the question (repeatable)")
     ap.add_argument("--mode", help="pick the model whose menu entry contains this text")
     ap.add_argument("--modes", action="store_true", help="list the entries of the model menu and exit")
-    ap.add_argument("--timeout", type=float, default=900, help="seconds to wait for the reply (default 900)")
+    ap.add_argument("--timeout", type=float, default=3600,
+                    help="seconds to wait for the reply (default 3600 = 1 hour; 0 = no limit)")
     ap.add_argument("--task", metavar="FOLDER",
                     help="use 任务 (task) mode with this connected folder, e.g. Desktop (implies --new)")
     ap.add_argument("--cleanup", action="store_true", help="delete the chat after the reply is read")
