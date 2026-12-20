@@ -107,7 +107,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1
 2. 等十几秒到一分钟，电脑上的 Gemini 会把截图作为一条新消息（以你的名义）发进同一个对话。
 3. Gemini 看到截图后自己接着做。
 
-电脑端找这个对话的方式：先看当前打开的对话，再用 Gemini 自带的搜索查截图码，最后按最近活动的顺序打开侧边栏里的对话（置顶的也算，最多 8 个）。截图只会贴进显示了截图码的那个对话；3 分钟内找不到就什么都不贴，下一次工具调用会告诉 Gemini 改用文字读屏（observe）。笔记本合盖运行：插电时把"合上盖子"设成"不采取任何操作"；没有外接屏时可以用一个虚拟显示器驱动，保证桌面还在。
+电脑端找这个对话，按下面的顺序只找一遍，最多一分钟左右：
+
+1. 先看当前打开的对话；
+2. 再看置顶的第一个和普通的第一个对话（正在用的对话会排到它那一组的最前面），并用 Gemini 自带的搜索查截图码；15 秒后再这样找一次；
+3. 还找不到，就刷新一次对话列表，把侧边栏里的对话完整翻一遍。
+
+截图只会贴进显示了截图码的那个对话；找不到就什么都不贴，下一次工具调用会告诉 Gemini 改用文字读屏（observe）。笔记本合盖运行：插电时把"合上盖子"设成"不采取任何操作"；没有外接屏时可以用一个虚拟显示器驱动，保证桌面还在。
 
 ### 安全
 
@@ -273,7 +279,11 @@ The model runs in Google's cloud and calls this PC directly, so tasks started fr
   1. Gemini calls `look` and ends its reply with a sentence containing "截图码 XXXXXX".
   2. Within about half a minute, the Gemini app on the PC posts the screenshot into the same chat as a new message (in your name).
   3. Gemini sees the screenshot and continues by itself.
-- How the PC finds that chat: first the open chat, then Gemini's own search for the code, then the recent chats in the sidebar by recent activity (pinned ones included, at most 8). A screenshot only ever goes into the chat that shows its code. If none does within 3 minutes, nothing is posted, and the next tool result tells Gemini to read the screen as text (observe) instead.
+- How the PC finds that chat, in one pass of about a minute at most:
+  1. The open chat.
+  2. The top pinned chat and the top other chat (the chat in use moves to the top of its part of the list), plus Gemini's own search for the code. This step runs again 15 s later.
+  3. If that fails, it refreshes the chat list once and opens every listed chat once.
+- A screenshot only ever goes into the chat that shows its code. If none does, nothing is posted, and the next tool result tells Gemini to read the screen as text (observe) instead.
 - To run a laptop with its lid closed: on AC power, set "When I close the lid" to "Do nothing". Without an external monitor, a virtual display driver keeps the desktop alive.
 
 ### Security

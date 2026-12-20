@@ -3,9 +3,8 @@
 Gemini drops pictures that a tool returns, and it cannot open image links. It
 does see pictures pasted into its own chat. So `look` queues a screenshot and
 gives the model a short code to put in its reply. The Gemini window on this PC
-then finds the chat that holds the code (the open chat, else through Gemini's
-own chat search, else by opening the recent chats in the sidebar, pinned ones
-included), waits until the reply has ended, captures the
+then finds the chat that holds the code (see _find_chat), waits until the
+reply has ended, captures the
 screen, labels it with the item numbers of a fresh observation and pixel
 rulers, and pastes it into that chat as the next message. The model continues
 the task in its next reply, seeing the picture.
@@ -45,8 +44,7 @@ MAX_POSTS = 30
 SEARCH = "搜索对话内容"  # Gemini's chat search (button, then the search box)
 CHAT_LIST = "近期对话"  # sidebar group that lists the chats
 PINNED = "固定的对话"  # marker of a pinned chat in that list
-SCAN_CHATS = 8  # how many sidebar chats to open when search does not find the code
-FIND_TIMEOUT = 180  # seconds to look for the chat with the code
+FIND_TIMEOUT = 300  # at most this long in all (mostly waiting for a long reply to end)
 UIA_BUTTON, UIA_EDIT, UIA_LINK, UIA_TEXT = 50000, 50004, 50005, 50020
 UIA_NAME, UIA_TYPE, UIA_INVOKE = 30005, 30003, 10000
 
@@ -100,9 +98,8 @@ class ScreenPoster:
                 self.log("LOOK gave up: no chat on this PC shows code %s (nothing was posted)" % self._code)
                 with self._lock:
                     self._notice = (
-                        "NOTE: the screenshot for %s %s was NOT delivered: the Gemini app on the PC cannot see "
-                        "this chat (for example a chat started on the phone). Do not wait for it; use observe "
-                        "(text) to see the screen instead, and do not call look again in this chat."
+                        "NOTE: the screenshot for %s %s was NOT delivered: the Gemini app on the PC could not find "
+                        "this chat. Do not wait for it; use observe (text) to see the screen instead."
                         % (CODE_WORD, self._code))
                 return
             for _ in range(12):
@@ -118,18 +115,26 @@ class ScreenPoster:
             with self._lock:
                 self._pending = False
 
-    def _on_worker(self, fn):
-        return self.d._pool.submit(fn).result(timeout=90)
+    def _on_worker(self, fn, *args, timeout: float = 90):
+        return self.d._pool.submit(fn, *args).result(timeout=timeout)
 
     # ------------------------------------------------------------ finding the chat
 
     def _find_chat(self, timeout: float) -> str:
         """Wait until the open chat in the Gemini window shows the code and has finished
-        answering. If the open chat is another one, look for the code with Gemini's
-        chat search. Returns how the chat was found, or "" on timeout."""
+        answering. When the open chat is another one, look elsewhere once, cheapest
+        first, and then stop looking:
+        1. after 6 s: the most recently active pinned chat and the most recently active
+           other chat (the chat in use moves to the top of its part of the list), then
+           Gemini's chat search for the code;
+        2. after 15 s more: the same again (the reply may have been slow);
+        3. then: refresh the chat list once (a chat started on the phone may not be
+           listed yet) and open every listed chat once.
+        Returns how the chat was found, or "" when it was not (or on timeout)."""
         start = time.time()
         ready_since = None
-        next_search = start + 6  # give the reply time to end before looking elsewhere
+        next_look = start + 6  # give the reply time to end before looking elsewhere
+        step = 0
         while time.time() - start < timeout:
             state = self._on_worker(self._chat_state)
             now = time.time()
@@ -141,12 +146,17 @@ class ScreenPoster:
                     return "chat found by its code"
             elif state == "other":
                 ready_since = None
-                if now >= next_search:
-                    # Search first. Gemini's search can lag behind a reply by many
-                    # minutes, so then open the recent chats one by one.
-                    if self._on_worker(self._search_chat) or self._on_worker(self._scan_chats):
-                        continue  # the code chat is open now: wait for its reply to end
-                    next_search = time.time() + 25
+                if now >= next_look:
+                    step += 1
+                    if step <= 2:
+                        if self._on_worker(self._scan_chats, 2) or self._on_worker(self._search_chat):
+                            continue  # the code chat is open now: wait for its reply to end
+                        next_look = time.time() + 15
+                    elif step == 3:
+                        self._on_worker(self._refresh_list, timeout=60)
+                        if self._on_worker(self._scan_chats, 0, timeout=300):
+                            continue
+                        return ""  # looked everywhere once: give up
             time.sleep(1.0)
         return ""
 
@@ -209,9 +219,9 @@ class ScreenPoster:
                 return True
         return False
 
-    def _chat_links(self, hwnd):
-        """Sidebar chat links, most likely first: the list shows pinned chats, then the
-        others, each part by recent activity; take one from each part in turn."""
+    def _chat_links(self, hwnd, limit: int = 0):
+        """Sidebar chat links. The list shows the pinned chats, then the others, each
+        part by recent activity. limit=2: the top chat of each part; 0: all of them."""
         groups = self._find_all(self._root(hwnd), UIA_NAME, CHAT_LIST)
         if not groups:
             return []
@@ -222,32 +232,70 @@ class ScreenPoster:
             r = e.CachedBoundingRectangle
             is_pinned = any(r.top <= (m.top + m.bottom) // 2 <= r.bottom for m in marks)
             (pinned if is_pinned else others).append(e)
-        order = []
-        for i in range(max(len(pinned), len(others))):
-            order += [part[i] for part in (pinned, others) if i < len(part)]
-        return order
+        if limit == 2:
+            return pinned[:1] + others[:1]
+        return pinned + others
 
-    def _scan_chats(self) -> bool:
-        """Open the recent chats one by one until one shows the code."""
+    def _scan_chats(self, limit: int) -> bool:
+        """Open sidebar chats one by one (see _chat_links) until one shows the code."""
         try:
             g = self._gemini()
             if g is None or self.d.pause.check():
                 return False
-            for e in self._chat_links(g.hwnd)[:SCAN_CHATS]:
+            for e in self._chat_links(g.hwnd, limit):
                 if self.d.pause.check():
                     return False
+                before = self._chat_text(g.hwnd)
                 try:
                     e.GetCurrentPattern(UIA_INVOKE).QueryInterface(self.d.uia.mod.IUIAutomationInvokePattern).Invoke()
                 except Exception:  # noqa: BLE001
                     continue
-                for _ in range(8):
+                last = None
+                for _ in range(8):  # at most 4 s per chat
                     time.sleep(0.5)
-                    if self._code in self._chat_text(g.hwnd):
+                    text = self._chat_text(g.hwnd)
+                    if self._code in text:
                         self.log("LOOK found code %s in chat \"%s\"" % (self._code, e.CachedName))
                         return True
+                    if text and text != before and text == last:
+                        break  # this chat has loaded and does not show the code
+                    last = text
             return False
         except TRANSIENT:
             return False  # scanned again later
+
+    def _refresh_list(self) -> bool:
+        """Reload the Gemini page (Ctrl+R) so its chat list is fetched again. Only while
+        Gemini is idle with an empty input box, and only with Gemini in front."""
+        g = self._gemini()
+        if g is None or self.d.pause.check():
+            return False
+        try:
+            if self._busy(g.hwnd) or not self._input_empty(g.hwnd):
+                return False
+        except TRANSIENT:
+            return False
+        prev = winapi.foreground()
+        try:
+            if not winapi.focus_window(g.hwnd):
+                return False
+            time.sleep(0.4)
+            if winapi.top_level(winapi.foreground()) != g.hwnd:
+                return False
+            winapi.press_combo("ctrl+r")
+            self.log("LOOK reloaded Gemini to refresh its chat list")
+            for _ in range(30):  # wait until the list is back
+                time.sleep(1.0)
+                try:
+                    if self._chat_links(g.hwnd):
+                        time.sleep(1.0)
+                        return True
+                except TRANSIENT:
+                    pass
+            return False
+        finally:
+            if prev and prev != g.hwnd:
+                winapi.focus_window(prev)
 
     def _click_el(self, e) -> None:
         r = e.CachedBoundingRectangle
