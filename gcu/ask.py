@@ -30,6 +30,7 @@ import argparse
 import os
 import sys
 import time
+from _ctypes import COMError
 
 from . import winapi
 from .observe import UIA
@@ -71,10 +72,18 @@ class Gemini:
         raise AskError("The Gemini app is not open.")
 
     def _all(self, cond=None, under=None):
-        root = under or self.u.iuia.ElementFromHandle(self.win.hwnd)
+        # Gemini's (Electron) window briefly fails UI Automation reads while it
+        # redraws (COMError 0x80040201), so a failed read is retried a few times.
         cond = cond or self.u.iuia.CreateTrueCondition()
-        arr = root.FindAllBuildCache(4, cond, self.cache)
-        return [arr.GetElement(i) for i in range(arr.Length)]
+        for attempt in range(5):
+            try:
+                root = under or self.u.iuia.ElementFromHandle(self.win.hwnd)
+                arr = root.FindAllBuildCache(4, cond, self.cache)
+                return [arr.GetElement(i) for i in range(arr.Length)]
+            except (COMError, OSError):
+                if attempt == 4:
+                    raise
+                time.sleep(0.3)
 
     def _by_type(self, ctype):
         return self._all(self.u.iuia.CreatePropertyCondition(P_TYPE, ctype))

@@ -34,7 +34,7 @@ TRANSIENT = (COMError, OSError)
 
 BUSY_BUTTON = "停止回答"  # shown by Gemini while it is answering
 INPUT_NAME = "为 Gemini 输入提示"  # the chat input box
-PLACEHOLDER = "问问 Gemini"  # visible only while the input box is empty
+PLACEHOLDERS = ("问问 Gemini", "描述任务")  # shown while the box is empty (chat / task mode)
 CHAT_LIST = "近期对话"  # sidebar group that lists the chats
 PINNED = "固定的对话"  # marker of a pinned chat in that list
 CODE_WORD = "截图码"
@@ -302,13 +302,32 @@ class ScreenPoster:
         return "posted a screenshot of %s (%d labelled items)" % ("the whole screen" if self._whole else '"%s"' % title, len(snap.items))
 
     def _input_box(self, hwnd):
-        for e in self._elements(hwnd, UIA_EDIT):
+        edits = self._elements(hwnd, UIA_EDIT)
+        for e in edits:
             if e.CachedName == INPUT_NAME:
+                return e
+        for e in edits:  # in case the box is renamed: Gemini's editor is a Quill editor
+            if "ql-editor" in _class_of(e):
                 return e
         return None
 
     def _input_empty(self, hwnd) -> bool:
-        return any(e.CachedName == PLACEHOLDER for e in self._elements(hwnd, UIA_TEXT))
+        # Gemini's editor (Quill) has the class "ql-blank" exactly while it is empty,
+        # in normal chats and in task mode alike. The placeholder text differs by
+        # mode, so it is only the fallback.
+        box = self._input_box(hwnd)
+        cls = _class_of(box).split() if box is not None else []
+        if "ql-editor" in cls:
+            return "ql-blank" in cls
+        return any(e.CachedName in PLACEHOLDERS for e in self._elements(hwnd, UIA_TEXT))
+
+
+def _class_of(e) -> str:
+    """The element's class name, read live (the shared cache does not hold it)."""
+    try:
+        return e.CurrentClassName or ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 # ---------------------------------------------------------------- picture
