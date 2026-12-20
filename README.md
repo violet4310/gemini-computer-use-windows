@@ -99,7 +99,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1
 
 ### 手机上用、合盖用
 
-模型在 Google 云端运行，工具调用由云端直接发到这台电脑，所以在手机上的 Gemini 里布置任务也可以（同一账号、对话同步）。文字读屏和所有操作不依赖电脑上的 Gemini 窗口；`look` 截图需要电脑上的 Gemini 开着（最小化也行）。笔记本合盖运行：插电时把"合上盖子"设成"不采取任何操作"；没有外接屏时可以用一个虚拟显示器驱动，保证桌面还在。
+模型在 Google 云端运行，工具调用由云端直接发到这台电脑，所以在手机上的 Gemini 里布置任务也可以（同一账号、对话同步）。文字读屏和所有操作不依赖电脑上的 Gemini 窗口；`look` 截图需要电脑上的 Gemini 开着（最小化也行），而且要电脑上的 Gemini 能看到这个对话，因为截图是贴进对话里的。实测（2026-12-20）：手机上新建的对话，电脑端侧边栏和搜索里都看不到，所以截图送不进去。这时什么都不会贴，下一次工具调用会告诉 Gemini 改用文字读屏（observe）。截图只会贴进显示了截图码的那个对话，绝不会贴到别的对话里。笔记本合盖运行：插电时把"合上盖子"设成"不采取任何操作"；没有外接屏时可以用一个虚拟显示器驱动，保证桌面还在。
 
 ### 安全
 
@@ -260,7 +260,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1
 The model runs in Google's cloud and calls this PC directly, so tasks started from Gemini on your phone work too (same account, synced chats).
 
 - Reading the screen and every action work without the Gemini window on the PC.
-- `look` needs the Gemini app open on the PC; minimised is fine.
+- `look` needs the Gemini app open on the PC (minimised is fine), and that app must be able to see the chat, because the screenshot is pasted into it. Tested on 2026-12-20: a chat started on the phone did not appear in the PC app's chat list or its search, so the screenshot could not be delivered. Nothing is posted then, and the next tool result tells Gemini to read the screen as text (observe) instead. A screenshot only ever goes into the chat that shows its code, never into another chat.
 - To run a laptop with its lid closed: on AC power, set "When I close the lid" to "Do nothing". Without an external monitor, a virtual display driver keeps the desktop alive.
 
 ### Security

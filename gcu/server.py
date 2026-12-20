@@ -117,7 +117,15 @@ def build() -> MCPServer:
         async def approve_wait(request):
             return await provider.wait_page(request)
 
+    def noted(text: str) -> str:
+        """Put a pending note (an undelivered screenshot) in front of a tool result."""
+        notice = poster.take_notice()
+        return "%s\n\n%s" % (notice, text) if notice else text
+
     async def run(name: str, args: dict, action, observe_after: bool, wait: float):
+        return noted(await _run(name, args, action, observe_after, wait))
+
+    async def _run(name: str, args: dict, action, observe_after: bool, wait: float):
         log("CALL %s %s" % (name, json.dumps(args, ensure_ascii=False)))
         t0 = time.time()
         try:
@@ -153,7 +161,7 @@ def build() -> MCPServer:
                 desktop.observe_text, window, "screen" if whole_screen else "window", max(10, min(max_items, 400)), wait_seconds
             )
             log("  ok (%.1fs): observed" % (time.time() - t0))
-            return text
+            return noted(text)
         except ActionError as ex:
             log("  refused: %s" % ex)
             return "NOT DONE: %s" % ex
@@ -257,7 +265,7 @@ def build() -> MCPServer:
             log("  refused: %s" % ex)
             return "NOT DONE: %s" % ex
         log("  ok: queued")
-        return msg
+        return noted(msg)
 
     @mcp.tool()
     async def switch_window(
