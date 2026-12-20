@@ -1,0 +1,23 @@
+# Local environment
+.venv/
+__pycache__/
+*.pyc
+
+# Runtime state: OAuth tokens, logs, screenshots, saved replies. Never commit.
+state/
+*.log
+*.token
+.token
+
+# Your own tunnel settings and downloaded binaries (ngrok, cloudflared, gh)
+ngrok-domain.txt
+tools/
+
+# Local-only material
+ref/
+poc/
+reports/
+research_notes/
+
+# Backups
+*.bak
