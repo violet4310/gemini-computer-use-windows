@@ -136,7 +136,10 @@ gsa --task Desktop --cleanup "读一下 Desktop 里某个文件夹的 README，�
 - `--file 路径` 把文件内容附在问题后面；`-` 从标准输入读问题
 - `--cleanup` 读完回答就删掉这个对话；`--delete-chat 标题` 按标题删对话
 - 粘贴问题时 Gemini 窗口会到前面约一秒，然后切回原窗口
-- 实测（2026-12-20）：普通对话里，涉及电脑自动化代码的内容，Neon 和 Carbon 会把回答换成"我只是一个语言模型…"；氦和任务模式正常
+- Gemini 用久了会弹出"休息一下"提醒盖住整个窗口，`gsa` 和 `look` 会自动点"知道了"；聊天搜索面板开着时，`gsa` 会先关掉它
+- 在 PowerShell 里，问题里不要用中文双引号“”（PowerShell 会把它当成字符串的引号，把问题拆开），可以用「」，或者把问题放进文件用 `--file`
+- Windows PowerShell 5.1 往程序传管道数据默认用 ASCII，中文会变成问号。用 `... | gsa -` 之前先运行 `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`；`gsa` 发现问题变成一串问号时会拒绝发送
+- 实测（2026-12-20）：**建议用任务模式**（`--task`），Carbon、Neon、氦都能正常操作电脑。普通对话里不稳定：Carbon 有时连"1 加 1 等于几"都拒答，Neon 和 Carbon 遇到电脑自动化代码会把回答换成"我只是一个语言模型…"，氦偶尔会说"没有可用的工具"
 
 ### 已知限制
 
@@ -144,6 +147,7 @@ gsa --task Desktop --cleanup "读一下 Desktop 里某个文件夹的 README，�
 - `look` 每用一次就多一轮对话（约 10～30 秒），所以平时用文字读屏。
 - 以管理员身份运行的窗口会拒绝模拟输入（Windows UIPI）。
 - OCR 偶尔认错字，按文字点击时允许少量误差。
+- `do_steps` 每步之后按动作类型盯一段固定时间（快捷键、回车之后 1.5 秒，点击 0.6 秒），这段时间内弹出新窗口或对话框就停下；比这更慢才弹出的窗口可能拦不住。
 - `gsa` 依赖 Gemini 桌面端的界面结构（当前测试版本 1.29.2，中文界面），界面改版后可能需要调整。
 
 ### 文件
@@ -301,7 +305,15 @@ Options:
 
 The Gemini window comes to the front for about a second while the question is pasted, then the previous window comes back.
 
-Tested on 2026-12-20: in a normal chat, Neon and Carbon replaced answers about desktop-automation code with a canned "I'm just a language model" reply. 氦 and task mode worked.
+Notes:
+
+- After long use Gemini may cover its window with a "休息一下" (take a break) reminder. `gsa` and `look` close it ("知道了"). If the chat search panel is open, `gsa` closes it first.
+- In PowerShell, don't put Chinese curly quotes (“”) in the question: PowerShell treats them as string quotes and splits the question. Use 「」, or put the question in a file and pass `--file`.
+- Windows PowerShell 5.1 pipes text to programs as ASCII, which turns Chinese into question marks. Before `... | gsa -`, run `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`. If a question arrives as a row of question marks, `gsa` refuses to send it.
+- Tested on 2026-12-20: **use task mode** (`--task`). In task mode Carbon, Neon and 氦 all operated the computer correctly. Normal chats were unreliable:
+  - Carbon sometimes refused even "what is 1 + 1".
+  - Neon and Carbon replaced answers about desktop-automation code with a canned "I'm just a language model" reply.
+  - 氦 occasionally said it had no tools.
 
 ### Known limits
 
@@ -309,6 +321,7 @@ Tested on 2026-12-20: in a normal chat, Neon and Carbon replaced answers about d
 - Each `look` adds a chat turn (about 10–30 s), so text is the default.
 - Windows that run as administrator refuse simulated input (Windows UIPI).
 - OCR sometimes misreads characters, so clicking by text allows small mismatches.
+- After each step, `do_steps` watches for a fixed time that depends on the action: 1.5 s after shortcuts and Enter, 0.6 s after clicks. If a new window or dialog appears in that time, it stops. A window that appears later than that can slip through.
 - `gsa` depends on the Gemini app's UI. It was tested with version 1.29.2 in the Chinese UI and may need changes after a redesign.
 
 ### Files

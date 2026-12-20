@@ -26,7 +26,7 @@ from _ctypes import COMError
 from PIL import Image, ImageDraw, ImageFont
 
 from . import winapi
-from .observe import grab
+from .observe import Snap, grab, raw
 
 # UI Automation on Gemini's (Electron) window fails for a moment while it redraws:
 # COMError 0x80040201. Such errors are retried instead of ending the look.
@@ -35,6 +35,7 @@ TRANSIENT = (COMError, OSError)
 BUSY_BUTTON = "停止回答"  # shown by Gemini while it is answering
 INPUT_NAME = "为 Gemini 输入提示"  # the chat input box
 PLACEHOLDERS = ("问问 Gemini", "描述任务")  # shown while the box is empty (chat / task mode)
+BREAK_TEXT = "你已经与 Gemini 聊了好一会儿"  # "休息一下" reminder that covers the window
 CHAT_LIST = "近期对话"  # sidebar group that lists the chats
 PINNED = "固定的对话"  # marker of a pinned chat in that list
 CODE_WORD = "截图码"
@@ -177,8 +178,8 @@ class ScreenPoster:
         uia = self.d.uia
         for attempt in range(3):
             try:
-                arr = element.FindAllBuildCache(4, uia.iuia.CreatePropertyCondition(prop, value), uia.cache)
-                return [arr.GetElement(i) for i in range(arr.Length)]
+                arr = raw(element).FindAllBuildCache(4, uia.iuia.CreatePropertyCondition(prop, value), uia.cache)
+                return [Snap(arr.GetElement(i)) for i in range(arr.Length)]
             except TRANSIENT:
                 if attempt == 2:
                     raise
@@ -199,11 +200,25 @@ class ScreenPoster:
             g = self._gemini()
             if g is None:
                 return "missing"
+            if self._close_break(g.hwnd):
+                return "unknown"
             if self._busy(g.hwnd):
                 return "busy"
             return "ready" if self._code in self._chat_text(g.hwnd) else "other"
         except TRANSIENT:
             return "unknown"  # the caller just polls again
+
+    def _close_break(self, hwnd) -> bool:
+        """Close Gemini's "休息一下" (take a break) reminder, which hides the chat."""
+        if not any(BREAK_TEXT in (e.CachedName or "") for e in self._elements(hwnd, UIA_TEXT)):
+            return False
+        for b in self._elements(hwnd, UIA_BUTTON):
+            if b.CachedName == "知道了":
+                b.GetCurrentPattern(UIA_INVOKE).QueryInterface(self.d.uia.mod.IUIAutomationInvokePattern).Invoke()
+                self.log("LOOK closed Gemini's 休息一下 reminder")
+                time.sleep(1.5)
+                return True
+        return False
 
     def _chat_links(self, hwnd):
         """Sidebar chat links: recent unpinned chats first, then pinned ones."""

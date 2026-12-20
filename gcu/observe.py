@@ -82,6 +82,36 @@ PROPS = (P_NAME, P_TYPE, P_RECT, P_OFFSCREEN, P_ENABLED, P_FOCUS, P_FOCUSABLE, P
          P_SELECTED, P_EXPAND, P_HAS_TOGGLE, P_HAS_EXPAND, P_HAS_SELITEM)
 
 
+class Rect:
+    __slots__ = ("left", "top", "right", "bottom")
+
+    def __init__(self, left, top, right, bottom):
+        self.left, self.top, self.right, self.bottom = left, top, right, bottom
+
+
+class Snap:
+    """Plain copies of an element's cached properties. While Gemini's (Electron) window
+    redraws, its elements go stale and even cached reads can fail (COMError 0x80040201);
+    copies taken right after the fetch never touch COM again. Everything else (patterns,
+    live properties) is passed on to the element itself, `el`."""
+
+    def __init__(self, el, props=("CachedName", "CachedControlType", "CachedBoundingRectangle")):
+        object.__setattr__(self, "el", el)
+        for p in props:
+            v = getattr(el, p)
+            if p == "CachedBoundingRectangle":
+                v = Rect(v.left, v.top, v.right, v.bottom)
+            object.__setattr__(self, p, v)
+
+    def __getattr__(self, name):
+        return getattr(self.el, name)
+
+
+def raw(e):
+    """The COM element behind a Snap (or the element itself)."""
+    return getattr(e, "el", e) if isinstance(e, Snap) else e
+
+
 class UIA:
     """UI Automation client. Create and use it on one thread only."""
 

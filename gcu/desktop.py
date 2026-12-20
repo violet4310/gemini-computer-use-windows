@@ -382,6 +382,23 @@ class Desktop:
         time.sleep(max(0.0, min(secs, 10.0)))
         return "Waited %.1f s." % secs
 
+    @staticmethod
+    def _settle_time(verb: str, arg: str) -> float:
+        """How long to watch for a new window after a step."""
+        if verb == "keys":
+            keys = re.split(r"[\s,]+", arg.lower())
+            if any("+" in k or k in ("enter", "return", "alt", "apps", "menu") or re.fullmatch(r"f\d{1,2}", k)
+                   for k in keys):
+                return 1.5
+            return 0.4
+        if verb == "type_enter":
+            return 1.5
+        if verb in ("click", "double_click", "right_click"):
+            return 0.6
+        if verb == "wait":
+            return 0.1
+        return 0.3
+
     def do_steps(self, steps: list[str], stop_on_change: bool = True) -> str:
         """Run several actions back to back without a round trip to the model between them.
         Between steps it only checks cheaply that no new window or dialog appeared and the
@@ -408,19 +425,27 @@ class Desktop:
             lines.append("%d. %s -> %s" % (i, raw.strip(), msg.strip()))
             if i == len(parsed):
                 break
-            time.sleep(0.4)
-            fg = winapi.top_level(winapi.foreground())
+            if not stop_on_change:
+                time.sleep(0.3)
+                continue
+            # Watch for a while for a window or dialog the step may open. Dialogs can take
+            # over a second to appear (e.g. Save As after ctrl+shift+s), so steps that tend
+            # to open one are watched longer; plain typing and clicks only briefly.
+            reason, fg = "", 0
+            deadline = time.time() + self._settle_time(verb, arg)
+            while True:
+                time.sleep(0.1)
+                fg = winapi.top_level(winapi.foreground())
+                fresh = [w for w in winapi.list_windows()
+                         if w.hwnd not in before and w.title and w.exe.lower() not in self.blocked]
+                if fresh:
+                    reason = "a new window appeared: \"%s\" [%s]" % (fresh[0].title[:60], fresh[0].exe)
+                elif baseline and fg and fg != baseline and not self._is_blocked(fg):
+                    reason = "the active window changed to \"%s\"" % winapi.window_info(fg).title[:60]
+                if reason or time.time() >= deadline:
+                    break
             if not baseline:
                 baseline = fg
-            if not stop_on_change:
-                continue
-            fresh = [w for w in winapi.list_windows()
-                     if w.hwnd not in before and w.title and w.exe.lower() not in self.blocked]
-            reason = ""
-            if fresh:
-                reason = "a new window appeared: \"%s\" [%s]" % (fresh[0].title[:60], fresh[0].exe)
-            elif fg and fg != baseline and not self._is_blocked(fg):
-                reason = "the active window changed to \"%s\"" % winapi.window_info(fg).title[:60]
             if reason:
                 lines.append("Stopped after step %d because %s; steps %d-%d were not run. "
                              "Check the screen below, then continue." % (i, reason, i + 1, len(parsed)))

@@ -33,7 +33,7 @@ import time
 from _ctypes import COMError
 
 from . import winapi
-from .observe import UIA
+from .observe import UIA, Snap, raw
 
 BUSY_BUTTON = "停止回答"
 INPUT_NAME = "为 Gemini 输入提示"
@@ -43,6 +43,9 @@ REPLY_CLASS = "markdown-main-panel"
 UIA_BUTTON, UIA_EDIT, UIA_LINK, UIA_TEXT, UIA_MENUITEM, UIA_RADIO = 50000, 50004, 50005, 50020, 50011, 50013
 P_NAME, P_TYPE, P_RECT, P_CLASS = 30005, 30003, 30001, 30012
 INVOKE, TEXT_PATTERN, SCROLL_ITEM = 10000, 10014, 10017
+SNAP_PROPS = ("CachedName", "CachedControlType", "CachedClassName", "CachedBoundingRectangle")
+BREAK_TEXT = "你已经与 Gemini 聊了好一会儿"  # Gemini's "休息一下" (take a break) reminder
+BREAK_BUTTON = "知道了"
 CHAT_LIST = "近期对话"
 MAX_FILE_CHARS = 400_000
 
@@ -77,9 +80,9 @@ class Gemini:
         cond = cond or self.u.iuia.CreateTrueCondition()
         for attempt in range(5):
             try:
-                root = under or self.u.iuia.ElementFromHandle(self.win.hwnd)
+                root = raw(under) if under is not None else self.u.iuia.ElementFromHandle(self.win.hwnd)
                 arr = root.FindAllBuildCache(4, cond, self.cache)
-                return [arr.GetElement(i) for i in range(arr.Length)]
+                return [Snap(arr.GetElement(i), SNAP_PROPS) for i in range(arr.Length)]
             except (COMError, OSError):
                 if attempt == 4:
                     raise
@@ -111,7 +114,7 @@ class Gemini:
                     if d.CachedBoundingRectangle.bottom - d.CachedBoundingRectangle.top > 300]
             for d in docs or [doc]:
                 tp = d.GetCurrentPattern(TEXT_PATTERN).QueryInterface(self.u.mod.IUIAutomationTextPattern)
-                text = tp.RangeFromChild(e).GetText(-1)
+                text = tp.RangeFromChild(raw(e)).GetText(-1)
                 if text and text.strip():
                     return _tidy(text)
         except Exception:  # noqa: BLE001
@@ -128,19 +131,76 @@ class Gemini:
     def _invoke(self, e) -> None:
         e.GetCurrentPattern(INVOKE).QueryInterface(self.u.mod.IUIAutomationInvokePattern).Invoke()
 
+    def close_search(self) -> bool:
+        """Close the chat-search panel, which covers the chat list and the new-chat link."""
+        if not any(e.CachedName == "搜索对话内容" for e in self._by_type(UIA_EDIT)):
+            return False
+        prev = winapi.foreground()
+        winapi.focus_window(self.win.hwnd)
+        time.sleep(0.3)
+        self._esc()
+        time.sleep(1.0)
+        if prev and prev != self.win.hwnd:
+            winapi.focus_window(prev)
+        return True
+
+    def dismiss_break(self) -> bool:
+        """Gemini sometimes covers the whole window with a "休息一下" (take a break)
+        reminder after long use; nothing else can be read or clicked until it is closed."""
+        texts = self._by_type(UIA_TEXT)
+        if not any(BREAK_TEXT in (t.CachedName or "") for t in texts):
+            return False
+        for b in self._by_type(UIA_BUTTON):
+            if b.CachedName == BREAK_BUTTON:
+                self._invoke(b)
+                print("[closed Gemini's 休息一下 reminder]", file=sys.stderr)
+                time.sleep(1.5)
+                return True
+        return False
+
+    def _names_at(self, x: int, y: int) -> list[str]:
+        """Names of the element at a screen point and of a few of its parents."""
+        names = []
+        try:
+            e = self.u.iuia.ElementFromPoint(self.u.mod.tagPOINT(x, y))
+            walker = self.u.iuia.ControlViewWalker
+            for _ in range(4):
+                if not e:
+                    break
+                names.append(e.CurrentName or "")
+                e = walker.GetParentElement(e)
+        except Exception:  # noqa: BLE001
+            pass
+        return names
+
+    def _all_chat_titles(self) -> list[str]:
+        groups = self._all(self.u.iuia.CreatePropertyCondition(P_NAME, CHAT_LIST))
+        if not groups:
+            return []
+        return [e.CachedName for e in self._all(self.u.iuia.CreatePropertyCondition(P_TYPE, UIA_LINK), under=groups[0])]
+
     def _click(self, e) -> None:
         r = e.CachedBoundingRectangle
         winapi.click((r.left + r.right) // 2, (r.top + r.bottom) // 2)
 
     # ------------------------------------------------------------ actions
 
-    def new_chat(self) -> None:
-        for e in self._by_type(UIA_LINK):
-            if e.CachedName in (NEW_CHAT, "Gemini – " + NEW_CHAT):
-                self._invoke(e)
+    def new_chat(self, wait: float = 120) -> None:
+        # While a reply or task is still running (in another chat, say) Gemini may show
+        # a layout without the new-chat link, so wait for it instead of giving up.
+        start = time.time()
+        while True:
+            self.dismiss_break()
+            self.close_search()
+            link = next((e for e in self._by_type(UIA_LINK)
+                         if e.CachedName in (NEW_CHAT, "Gemini – " + NEW_CHAT)), None)
+            if link is not None:
+                self._invoke(link)
                 break
-        else:
-            raise AskError("Could not find the new-chat link.")
+            if time.time() - start > wait:
+                raise AskError("Could not find the new-chat link%s." % (
+                    " (Gemini is still busy answering)" if self.busy() else ""))
+            time.sleep(1.5)
         for _ in range(20):
             time.sleep(0.5)
             if not self.replies() and self.input_box() is not None:
@@ -257,14 +317,25 @@ class Gemini:
         btns.sort(key=lambda e: abs((e.CachedBoundingRectangle.top + e.CachedBoundingRectangle.bottom) // 2 - target_y))
         if not btns:
             return False
-        before = len(self._chat_links(title))
-        self._click(btns[0])
+        before_all = self._all_chat_titles()
+        before = before_all.count(title)
+        # The menu button only exists while hovered and cannot be invoked, so it must be
+        # clicked. Right before clicking, make sure the point is still this chat's button:
+        # if the list re-sorted meanwhile, a click there would open another chat's menu.
+        r = btns[0].CachedBoundingRectangle
+        cx, cy = (r.left + r.right) // 2, (r.top + r.bottom) // 2
+        if menu_name not in self._names_at(cx, cy):
+            return False
+        winapi.click(cx, cy)
         time.sleep(0.8)
         items = [e for e in self._by_type(UIA_MENUITEM) if "删除" in (e.CachedName or "")]
         if not items:
             self._esc()
             return False
-        self._click(items[0])
+        try:
+            self._invoke(items[0])
+        except Exception:  # noqa: BLE001
+            self._click(items[0])
         time.sleep(1.0)
         confirm = [e for e in self._by_type(UIA_BUTTON) if (e.CachedName or "").strip() == "删除"]
         if not confirm:
@@ -273,7 +344,11 @@ class Gemini:
         self._click(confirm[-1])
         for _ in range(10):
             time.sleep(0.5)
-            if len(self._chat_links(title)) < before:
+            after_all = self._all_chat_titles()
+            if after_all.count(title) < before:
+                lost = [t for t in set(before_all) if t != title and after_all.count(t) < before_all.count(t)]
+                if lost:
+                    print("WARNING: other chats also left the list: %s" % ", ".join(lost), file=sys.stderr)
                 return True
         return False
 
@@ -315,13 +390,14 @@ class Gemini:
         while time.time() - start < timeout:
             time.sleep(2)
             try:
+                self.dismiss_break()
                 reps = self.replies()
                 busy = self.busy()
                 text = self.reply_text(reps[-1]) if len(reps) > n_before else ""
             except Exception:  # noqa: BLE001  (the page changed while it was read)
                 last_text, same_since = None, None
                 continue
-            if len(reps) <= n_before and not busy and time.time() - start > 90:
+            if len(reps) <= n_before and not busy and time.time() - start > 300:
                 raise AskError("Gemini did not start answering (was the question sent?).")
             real = text.replace("\ufffc", "").strip()
             if busy or not real or text != last_text:
@@ -330,6 +406,14 @@ class Gemini:
             if time.time() - same_since >= 8:
                 return text
         raise AskError("No complete reply after %d s." % timeout)
+
+
+def _looks_garbled(text: str) -> bool:
+    """True when most of the text is "?": what Windows PowerShell 5.1 sends for
+    characters it could not encode (it pipes to programs as ASCII by default)."""
+    chars = [c for c in text if not c.isspace()]
+    q = chars.count("?")
+    return q >= 3 and q >= 0.3 * len(chars) and all(ord(c) < 128 for c in chars)
 
 
 def _tidy(text: str) -> str:
@@ -398,6 +482,11 @@ def main(argv=None) -> int:
         if not args.prompt:
             ap.error("give a question")
         prompt = sys.stdin.read() if args.prompt == "-" else args.prompt
+        if _looks_garbled(prompt):
+            raise AskError(
+                "The question arrived as question marks: its characters were lost before gsa got them. "
+                "Windows PowerShell 5.1 pipes text to programs as ASCII; run "
+                "$OutputEncoding = [System.Text.UTF8Encoding]::new($false) first, or use --file.")
         question = build_question(prompt, args.file)
         if args.new or args.task:
             g.new_chat()
