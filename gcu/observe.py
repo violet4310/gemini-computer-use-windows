@@ -295,7 +295,10 @@ def grab(region: tuple[int, int, int, int], hwnd: int = 0) -> Image.Image:
     instead, so the picture shows the window itself. When nothing covers it, the plain screen
     grab is kept, because it also shows the window's own menus and popups."""
     if hwnd and _covered(hwnd, region):
-        img = _render_window(hwnd, region)
+        try:
+            img = _render_window(hwnd, region)
+        except Exception:  # noqa: BLE001  (fall back to the plain grab below)
+            img = None
         if img is not None:
             return img
     return ImageGrab.grab(bbox=region, all_screens=True)
@@ -322,9 +325,15 @@ def _render_window(hwnd: int, region: tuple[int, int, int, int]) -> Image.Image 
 
     user32 = ctypes.windll.user32
     gdi32 = ctypes.windll.gdi32
+    # Every handle passes through declared types: device-context handles are often
+    # above 2**31 (e.g. 0xffffffffc301087d), which an undeclared int argument cannot hold.
+    user32.GetDC.argtypes = (wintypes.HWND,)
     user32.GetDC.restype = wintypes.HDC
+    gdi32.CreateCompatibleDC.argtypes = (wintypes.HDC,)
     gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    gdi32.CreateCompatibleBitmap.argtypes = (wintypes.HDC, ctypes.c_int, ctypes.c_int)
     gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
     gdi32.SelectObject.restype = wintypes.HGDIOBJ
     gdi32.SelectObject.argtypes = (wintypes.HDC, wintypes.HGDIOBJ)
     gdi32.GetDIBits.argtypes = (wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,

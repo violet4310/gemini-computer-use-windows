@@ -1,7 +1,7 @@
-# Gemini Computer Use for Windows
+# Gemini Desktop: CLI + Computer Use for Windows
 
-**让 Windows 上的 Gemini 桌面端看懂屏幕、操作电脑。**
-**Give the Gemini desktop app on Windows eyes and hands: it reads the screen, clicks, types and opens apps.**
+**Gemini 桌面端的命令行（`gsa`）和 computer use：让 Windows 上的 Gemini 桌面端看懂屏幕、操作电脑，也能从命令行给它派活。**
+**A command line (`gsa`) and computer use for the Gemini desktop app on Windows: Gemini reads the screen, clicks, types and opens apps, and other tools can hand it work from the command line.**
 
 [中文](#中文) · [English](#english)
 
@@ -113,7 +113,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1
 - 所有操作记录在 `state\actions.log`。`state\`、`ngrok-domain.txt`、`tools\` 都在 `.gitignore` 里，不要把它们提交或分享出去。
 - 你的隧道地址就是这台电脑的入口，不要公开它。
 
-### gsa：把 Gemini 当子 agent（可选）
+### gsa：Gemini 桌面端命令行，把 Gemini 当子 agent
 
 `gsa`（Gemini SubAgent）从命令行给电脑上的 Gemini 桌面端发问题，等它答完，把回答打印出来（也存进 `state\ask\`）。它操作的就是 Gemini 桌面端本身：同一账号、同样的额度，用 UI Automation 找到输入框、粘贴、回车、读出回答。别的 agent（比如 Claude Code）可以借它把活交给 Gemini。
 
@@ -270,7 +270,7 @@ This server controls your computer. Treat it that way.
 - **Logs and private files**: every action is logged in `state\actions.log`. `state\`, `ngrok-domain.txt` and `tools\` are git-ignored; never commit or share them.
 - **Keep your tunnel address private**: it is the way into this PC.
 
-### gsa: Gemini as a sub-agent (optional)
+### gsa: a command line for the Gemini desktop app (Gemini as a sub-agent)
 
 `gsa` (Gemini SubAgent) sends a question to the Gemini desktop app from the command line. It waits for the answer, prints it, and saves a copy under `state\ask\`.
 
