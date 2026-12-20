@@ -121,6 +121,30 @@ def cursor_pos() -> tuple[int, int]:
     return p.x, p.y
 
 
+user32.OpenInputDesktop.restype = wintypes.HANDLE
+user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+user32.GetUserObjectInformationW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                             wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+
+
+def secure_desktop() -> bool:
+    """True while Windows shows its secure desktop: a UAC admin prompt, the lock screen or
+    the Ctrl+Alt+Del screen. Programs can't see, click or type there (only the person can),
+    and GetCursorPos fails, which reads as the cursor sitting at (0,0)."""
+    h = user32.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
+    if not h:
+        return True  # the secure desktop can't be opened from here
+    try:
+        buf = ctypes.create_unicode_buffer(64)
+        n = wintypes.DWORD()
+        if not user32.GetUserObjectInformationW(h, 2, buf, ctypes.sizeof(buf), ctypes.byref(n)):  # UOI_NAME
+            return False
+        return buf.value.lower() != "default"
+    finally:
+        user32.CloseDesktop(h)
+
+
 # ---------------------------------------------------------------- mouse
 
 def move(x: int, y: int) -> None:
@@ -500,8 +524,10 @@ class PauseSwitch:
 
     def check(self) -> str | None:
         """Return a reason string when control is paused, else None."""
-        x, y = cursor_pos()
-        if x <= 2 and y <= 2:
+        p = wintypes.POINT()
+        # GetCursorPos fails while a UAC prompt or the lock screen is up: that is not
+        # the person moving the mouse into the corner.
+        if user32.GetCursorPos(ctypes.byref(p)) and p.x <= 2 and p.y <= 2 and not secure_desktop():
             self.set(True, "mouse moved to the top-left corner")
         if self._paused:
             return (

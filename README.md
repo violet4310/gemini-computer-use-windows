@@ -121,6 +121,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1
 
 - **必须登录**：每个请求都要带 OAuth 令牌。新客户端关联时，必须有人**在这台电脑上**点"是"批准，外网无法自行批准。令牌只以哈希形式保存在 `state\auth.json`，删掉这个文件即可让所有客户端失效。
 - **随时暂停**：按 `Ctrl+Alt+End`，或把鼠标移到主屏左上角；再按 `Ctrl+Alt+End` 恢复。
+- **管理员确认（UAC）和锁屏**：这类窗口在 Windows 的安全桌面上，程序看不到也点不了，只能你自己点"是"或"否"。窗口开着时，Gemini 每次调用工具都会收到提示，让它请你去处理。
 - **不许操作 Gemini 自己的窗口**（防止它替自己点"允许"），也不许点登录批准框。
 - **不输入密码**：焦点在密码框时拒绝输入。输入过程中窗口焦点一变就立即停止。
 - **截图范围**：`look` 默认只截当前窗口，截图会进入你的 Gemini 对话记录；10 分钟最多 30 张。
@@ -293,6 +294,7 @@ This server controls your computer. Treat it that way.
 
 - **Sign-in required**: every request needs an OAuth token. A new client can only be approved by someone **at this PC** clicking Yes; nobody on the internet can approve themselves. Tokens are stored only as hashes in `state\auth.json`; delete that file to sign out every client.
 - **Pause any time**: press `Ctrl+Alt+End` or move the mouse to the top-left corner of the main screen. Press `Ctrl+Alt+End` again to resume.
+- **Admin prompts (UAC) and the lock screen** sit on Windows' secure desktop, which no program can see or click: only you can answer Yes or No. While one is open, every tool result tells Gemini to ask you to answer it.
 - **Gemini's own window is off limits**, so the model cannot approve its own tool calls. The sign-in approval box is off limits too.
 - **No passwords**: typing into a password field is refused, and typing stops at once if the focused window changes.
 - **Screenshot scope**: `look` captures the current window unless the model asks for the whole screen. Screenshots end up in your Gemini chat history. The limit is 30 every 10 minutes.

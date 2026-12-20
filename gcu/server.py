@@ -29,6 +29,7 @@ from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, Re
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
+from . import winapi
 from .auth import SCOPE, LocalApprovalProvider
 from .desktop import ActionError, Desktop
 from .vision import LookError, ScreenPoster
@@ -118,9 +119,21 @@ def build() -> MCPServer:
             return await provider.wait_page(request)
 
     def noted(text: str) -> str:
-        """Put a pending note (an undelivered screenshot) in front of a tool result."""
-        notice = poster.take_notice()
-        return "%s\n\n%s" % (notice, text) if notice else text
+        """Put pending notes (an undelivered screenshot, a Windows security prompt) in
+        front of a tool result."""
+        notes = [n for n in (poster.take_notice(), secure_note()) if n]
+        return "\n\n".join(notes + [text])
+
+    def secure_note() -> str:
+        try:
+            if not winapi.secure_desktop():
+                return ""
+        except Exception:  # noqa: BLE001
+            return ""
+        return ("NOTE: Windows is showing a security screen (a UAC prompt asking to allow an app "
+                "to make changes, or the lock screen). You cannot see, click or type on it; only "
+                "the person at the computer can. Ask them to answer it (for a UAC prompt: Yes or "
+                "No), then continue. Do not retry the action that opened it.")
 
     async def run(name: str, args: dict, action, observe_after: bool, wait: float):
         return noted(await _run(name, args, action, observe_after, wait))
