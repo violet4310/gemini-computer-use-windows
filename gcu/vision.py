@@ -22,6 +22,7 @@ import io
 import secrets
 import threading
 import time
+from concurrent.futures import TimeoutError as FutureTimeout
 from collections import deque
 
 from _ctypes import COMError
@@ -116,7 +117,14 @@ class ScreenPoster:
                 self._pending = False
 
     def _on_worker(self, fn, *args, timeout: float = 90):
-        return self.d._pool.submit(fn, *args).result(timeout=timeout)
+        pool = self.d._pool
+        fut = pool.submit(fn, *args)
+        try:
+            return fut.result(timeout=timeout)
+        except FutureTimeout:
+            if not fut.cancel():  # it was running, not just queued behind another job
+                self.d.drop_worker(pool)
+            raise
 
     # ------------------------------------------------------------ finding the chat
 

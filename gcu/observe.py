@@ -135,13 +135,44 @@ class UIA:
             self.iuia.CreatePropertyCondition(P_CONTROL, True),
         )
 
-    def elements(self, hwnd: int, bounds: tuple[int, int, int, int], limit: int = 2500) -> list[Item]:
+    def _walk(self, root, limit: int) -> list:
+        """The same elements as FindAll, one at a time. Slower, but it survives a control whose
+        children form an endless loop: Paint's "编辑颜色" (edit colours) dialog has one, and
+        FindAll on it never returns and freezes Paint."""
+        walker = self.iuia.ControlViewWalker
+        out, stack = [], [walker.GetFirstChildElementBuildCache(root, self.cache)]
+        seen = [set()]  # per level: the children already met under this parent
+        while stack and len(out) < limit:
+            e = stack[-1]
+            if not e:
+                stack.pop()
+                seen.pop()
+                if stack:
+                    stack[-1] = walker.GetNextSiblingElementBuildCache(stack[-1], self.cache)
+                continue
+            r = e.CachedBoundingRectangle
+            key = (e.CachedControlType, e.CachedName, r.left, r.top, r.right, r.bottom)
+            if (r.right > r.left and key in seen[-1]) or len(seen[-1]) > 1000:
+                stack[-1] = None  # going round in circles: done with this parent
+                continue
+            seen[-1].add(key)
+            if not e.CachedIsOffscreen:
+                out.append(e)
+            stack.append(walker.GetFirstChildElementBuildCache(e, self.cache))
+            seen.append(set())
+        return out
+
+    def elements(self, hwnd: int, bounds: tuple[int, int, int, int], limit: int = 2500,
+                 careful: bool = False) -> list[Item]:
         root = self.iuia.ElementFromHandle(hwnd)
-        arr = root.FindAllBuildCache(4, self.cond, self.cache)  # TreeScope_Descendants
+        if careful:
+            found = self._walk(root, limit)
+        else:
+            arr = root.FindAllBuildCache(4, self.cond, self.cache)  # TreeScope_Descendants
+            found = [arr.GetElement(i) for i in range(min(arr.Length, limit))]
         out: list[Item] = []
         bl, bt, br, bb = bounds
-        for i in range(min(arr.Length, limit)):
-            e = arr.GetElement(i)
+        for e in found:
             try:
                 role = CT.get(e.CachedControlType, "")
                 if not role or role in ("Window", "TitleBar", "Separator", "Thumb", "ScrollBar", "ToolTip"):

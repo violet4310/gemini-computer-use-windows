@@ -138,16 +138,23 @@ def build() -> MCPServer:
     async def run(name: str, args: dict, action, observe_after: bool, wait: float):
         return noted(await _run(name, args, action, observe_after, wait))
 
+    async def look_after(wait: float) -> str:
+        try:
+            return await desktop.call(desktop.observe_text, "", "window", 120, wait)
+        except ActionError as ex:
+            log("  observing failed: %s" % ex)
+            return "The screen could not be read: %s" % ex
+
     async def _run(name: str, args: dict, action, observe_after: bool, wait: float):
         log("CALL %s %s" % (name, json.dumps(args, ensure_ascii=False)))
         t0 = time.time()
         try:
-            msg = await desktop.call(action) if action else ""
+            msg = await desktop.call(action, limit=300 if name == "do_steps" else 90) if action else ""
         except ActionError as ex:
             log("  refused: %s" % ex)
             text = "NOT DONE: %s" % ex
             if observe_after and "PAUSED" not in str(ex):
-                text += "\n\n" + await desktop.call(desktop.observe_text, "", "window", 120, 0.0)
+                text += "\n\n" + await look_after(0.0)
             return text
         except Exception as ex:  # noqa: BLE001
             log("  error: %r" % ex)
@@ -155,7 +162,7 @@ def build() -> MCPServer:
         log("  ok (%.1fs): %s" % (time.time() - t0, msg))
         if not observe_after:
             return msg
-        obs = await desktop.call(desktop.observe_text, "", "window", 120, wait)
+        obs = await look_after(wait)
         return (msg + "\n\n" if msg else "") + obs
 
     @mcp.tool()

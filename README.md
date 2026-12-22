@@ -158,6 +158,17 @@ gsa --task Desktop --cleanup "读一下 Desktop 里某个文件夹的 README，�
 - Windows PowerShell 5.1 往程序传管道数据默认用 ASCII，中文会变成问号。用 `... | gsa -` 之前先运行 `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`；`gsa` 发现问题变成一串问号时会拒绝发送
 - 实测（2026-12-20）：**建议用任务模式**（`--task`），Carbon、Neon、氦都能正常操作电脑。普通对话里不稳定：Carbon 有时连"1 加 1 等于几"都拒答，Neon 和 Carbon 遇到电脑自动化代码会把回答换成"我只是一个语言模型…"，氦偶尔会说"没有可用的工具"
 
+### 测试题（bench）
+
+`bench/` 里有 16 道操作题：网页、Windows 软件、跨应用，还有一个读屏接口读不到内容的程序。题目通过 gsa 交给 Gemini，按网页收到的数据、文件内容和窗口里的数字判分，不看 Gemini 自己怎么说。
+
+```powershell
+.venv\Scripts\python.exe bench\bench.py --list
+.venv\Scripts\python.exe bench\bench.py --mode Neon
+```
+
+跑的时候会用真实的鼠标键盘，大约 45 分钟，期间不要动电脑。2026-12-22 用 Neon 跑的结果：第一遍 15/16；没过的画图题是本项目的 bug 造成的，修好后重跑通过。每题基本只跑了一遍，平均 2 分 40 秒。
+
 ### 已知限制
 
 - 每次工具调用都经过 Google 云端，单步有几秒延迟；模型有时会先思考一两分钟。
@@ -343,6 +354,17 @@ Notes:
   - Carbon sometimes refused even "what is 1 + 1".
   - Neon and Carbon replaced answers about desktop-automation code with a canned "I'm just a language model" reply.
   - 氦 occasionally said it had no tools.
+
+### Bench
+
+`bench/` holds 16 tasks: web pages, Windows apps, one across apps, and one app that exposes nothing to UI Automation. They go to Gemini through gsa and are scored from the data the page received, the files and the window contents, not from what Gemini says.
+
+```powershell
+.venv\Scripts\python.exe bench\bench.py --list
+.venv\Scripts\python.exe bench\bench.py --mode Neon
+```
+
+A run uses the real mouse and keyboard and takes about 45 minutes, so leave the PC alone meanwhile. The prompts are in Chinese. Result with Neon on 2026-12-22: 15/16 on the first pass. The Paint task failed because of a bug in this project and passed after the fix. Most tasks ran only once, at 2 min 40 s on average.
 
 ### Known limits
 

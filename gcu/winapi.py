@@ -541,6 +541,21 @@ class PauseSwitch:
 APPROVAL_TITLE = "Gemini Computer Use: allow access?"
 
 
+def app_frozen(pid: int) -> bool:
+    """True when a visible window of the process does not answer within 2 s. Asking such a
+    window for its UI Automation tree can block for as long as it stays frozen."""
+    send = ctypes.WinDLL("user32").SendMessageTimeoutW
+    send.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t,
+                     wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
+    send.restype = ctypes.c_ssize_t
+    for w in list_windows():
+        if w.pid == pid:
+            out = ctypes.c_size_t()
+            if user32.IsHungAppWindow(w.hwnd) or not send(w.hwnd, 0, 0, 0, 0x2, 2000, ctypes.byref(out)):  # WM_NULL
+                return True
+    return False
+
+
 def close_window_titled(title: str) -> None:
     """Dismiss a Yes/No message box (it ignores WM_CLOSE) by pressing its No button."""
     user32.FindWindowW.restype = wintypes.HWND

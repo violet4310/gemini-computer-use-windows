@@ -241,22 +241,31 @@ class Gemini:
         self._esc()
         raise AskError("No mode matching %r in the menu." % name)
 
+    def _wait_for(self, match, timeout: float = 10) -> list:
+        """Elements for which match(e) holds; waits for them, as the page may still be drawing."""
+        end = time.time() + timeout
+        while True:
+            found = [e for e in self._all() if match(e)]
+            if found or time.time() > end:
+                return found
+            time.sleep(0.5)
+
     def task_mode(self, folder: str) -> str:
         """In a new chat: switch to 任务 (task) mode and pick one of the connected folders."""
-        seg = [e for e in self._all() if (e.CachedName or "").strip() == "任务"
-               and "segmented" in (e.CachedClassName or "")]
+        seg = self._wait_for(lambda e: (e.CachedName or "").strip() == "任务"
+                             and "segmented" in (e.CachedClassName or ""))
         if not seg:
             raise AskError("Task mode is not offered here (start a new chat with --new).")
         winapi.focus_window(self.win.hwnd)
         time.sleep(0.3)
         self._click(seg[0])
-        time.sleep(1.5)
-        chip = [e for e in self._all() if "folder-chip" in (e.CachedClassName or "")]
+        time.sleep(1.0)
+        chip = self._wait_for(lambda e: "folder-chip" in (e.CachedClassName or ""))
         if not chip:
             raise AskError("Could not find the folder button of task mode.")
         self._click(chip[0])
-        time.sleep(1.5)
-        items = [e for e in self._all() if "folder-menu-item" in (e.CachedClassName or "")]
+        time.sleep(1.0)
+        items = self._wait_for(lambda e: "folder-menu-item" in (e.CachedClassName or ""))
         names = [e.CachedName or "" for e in items]
         for e, n in zip(items, names):
             if n.split(" ")[0].lower() == folder.lower():

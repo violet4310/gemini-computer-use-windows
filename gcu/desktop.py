@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -16,6 +17,10 @@ import comtypes
 
 from . import apps, winapi
 from .observe import OCR, UIA, Item, Snapshot, _norm, describe, grab, merge, reading_order
+
+
+# Apps with a control whose UI Automation children never end; they are read one element at a time.
+LOOPING_APPS = {"mspaint.exe"}
 
 
 class ActionError(Exception):
@@ -32,16 +37,52 @@ class Desktop:
         self.uia: UIA | None = None
         self.ocr: OCR | None = None
         self.pause = winapi.PauseSwitch(on_change=lambda v, why: log("PAUSE %s (%s)" % ("on" if v else "off", why)))
+        self._worker = 0  # id of the current worker thread
+        self._reading = 0  # pid of the app whose controls are being read right now
+        self._unreadable: set[int] = set()  # pids whose controls could not be read: OCR only
+        self._new_pool()
+
+    def _new_pool(self):
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gcu-desktop", initializer=self._init)
 
+    def drop_worker(self, pool) -> None:
+        """Give up on a worker thread that is stuck (reading a frozen app's window can block
+        for ever) and start a fresh one. guard() keeps the old thread from acting later."""
+        if pool is self._pool:
+            self.log("WORKER stuck: starting a new one")
+            if self._reading:
+                self._unreadable.add(self._reading)
+                self._reading = 0
+            self._new_pool()
+
     def _init(self):
+        self._worker = threading.get_ident()
         comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
         self.uia = UIA()
         self.ocr = OCR(self.ocr_scale)
 
-    async def call(self, fn, *args, **kw):
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._pool, lambda: fn(*args, **kw))
+    async def call(self, fn, *args, limit: float = 90, **kw):
+        """Run fn on the worker thread. Past limit seconds (counted from when fn starts, not
+        while it queues) the worker is replaced and an ActionError tells the model."""
+        while True:
+            pool, started = self._pool, []
+
+            def job():
+                started.append(time.time())
+                return fn(*args, **kw)
+
+            fut = pool.submit(job)
+            while not fut.done():
+                await asyncio.sleep(0.02)
+                if not started and pool is not self._pool and fut.cancel():
+                    break  # it was queued behind a stuck job: use the new worker
+                if started and time.time() - started[0] > limit:
+                    self.drop_worker(pool)
+                    raise ActionError(
+                        "No answer after %d s: an app on the screen seems to be frozen. Observe again, or switch "
+                        "to another window. Don't repeat the same action more than once." % limit)
+            else:
+                return fut.result()
 
     # ------------------------------------------------------------ windows
 
@@ -135,8 +176,17 @@ class Desktop:
         ui: list[Item] = []
         if target is not None and not target.minimized:
             try:
-                ui = self.uia.elements(target.hwnd, region)
+                if winapi.app_frozen(target.pid):
+                    notes.append("This app is NOT RESPONDING (frozen), so only OCR text is listed. Give it a few "
+                                 "seconds; if it stays frozen, tell the person.")
+                elif target.pid in self._unreadable:
+                    notes.append("This app's controls can't be read, so only OCR text is listed. Use look to see the rest.")
+                else:
+                    self._reading = target.pid
+                    ui = self.uia.elements(target.hwnd, region, careful=target.exe.lower() in LOOPING_APPS)
+                    self._reading = 0
             except Exception as ex:  # noqa: BLE001
+                self._reading = 0
                 notes.append("UI Automation failed for this window (%s); only OCR text is listed." % type(ex).__name__)
         text: list[Item] = []
         if use_ocr:
@@ -258,6 +308,9 @@ class Desktop:
                 )
 
     def guard(self) -> None:
+        t = threading.current_thread()
+        if t.name.startswith("gcu-desktop") and t.ident != self._worker:
+            raise ActionError("This action was given up on because it took too long.")
         reason = self.pause.check()
         if reason:
             raise ActionError(reason)
