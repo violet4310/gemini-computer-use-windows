@@ -1,9 +1,14 @@
-# Gemini Desktop: Computer Use + CLI for Windows
+# Gemini Desktop: Computer Use for Windows + CLI for Windows and macOS
 
-**Gemini 桌面端的 computer use 和命令行：让 Windows 上的 Gemini 桌面端看懂屏幕、操作电脑；另附可选的命令行 `gsa`，从命令行给它派活。**
-**Computer use and a command line for the Gemini desktop app on Windows: Gemini reads the screen, clicks, types and opens apps. An optional command line, `gsa`, lets other tools hand it work.**
+**Gemini 桌面端的 computer use 和命令行：让 Windows 上的 Gemini 桌面端看懂屏幕、操作电脑；另附可选的命令行 `gsa`，从命令行给它派活，Windows 和 macOS 都能用。**
+**Computer use and a command line for the Gemini desktop app on Windows: Gemini reads the screen, clicks, types and opens apps. An optional command line, `gsa`, lets other tools hand it work, on Windows and macOS.**
 
 [中文](#中文) · [English](#english)
+
+| | Windows | macOS |
+|---|---|---|
+| Computer use (MCP) | ✓ | – |
+| `gsa` | ✓ | ✓ → [mac/](mac/README.md) |
 
 > 非 Google 官方项目，与 Google 无关联。Unofficial; not affiliated with or endorsed by Google.
 
@@ -132,6 +137,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1
 
 `gsa`（Gemini SubAgent）从命令行给电脑上的 Gemini 桌面端发问题，等它答完，把回答打印出来（也存进 `state\ask\`）。它操作的就是 Gemini 桌面端本身：同一账号、同样的额度，用 UI Automation 找到输入框、粘贴、回车、读出回答。别的 agent（比如 Claude Code）可以借它把活交给 Gemini。
 
+**用 Mac 的话看 [mac/README.md](mac/README.md)**：那是单独的 Swift 版，安装方法和选项不同。以下是 Windows 版。
+
 把 `bin` 加进用户 PATH 后，新开的终端里可以直接用：
 
 ```powershell
@@ -189,7 +196,8 @@ gsa --task Desktop --cleanup "读一下 Desktop 里某个文件夹的 README，�
 | `gcu/winapi.py` | DPI、SendInput、窗口管理、暂停开关 |
 | `gcu/auth.py`、`gcu/approve.py` | OAuth 和本机批准 |
 | `gcu/apps.py` | 查找和启动程序 |
-| `gcu/ask.py`、`bin/gsa.cmd` | `gsa` 命令 |
+| `gcu/ask.py`、`bin/gsa.cmd` | `gsa` 命令（Windows） |
+| `mac/` | `gsa` 命令（macOS，Swift） |
 | `gcu/probe.py` | 图片传递方式的实验工具（`GCU_PROBE=1` 时才启用） |
 | `start.ps1` | 启动隧道和服务器，并在它们停掉时重启 |
 | `scripts/` | 设置 ngrok 令牌、开机自启、本地测试脚本 |
@@ -318,6 +326,8 @@ This server controls your computer. Treat it that way.
 
 It drives the real app: same account, same quota. It uses UI Automation to find the input box, pastes the question, presses Enter and reads the reply. Other agents, such as Claude Code, can use it to hand work to Gemini.
 
+**On a Mac, see [mac/README.md](mac/README.md#english)**: it is a separate Swift version with its own setup and options. The rest of this section is about Windows.
+
 Add `bin` to your user PATH, then use it from any new terminal:
 
 ```powershell
@@ -386,7 +396,8 @@ A run uses the real mouse and keyboard and takes about 45 minutes, so leave the 
 | `gcu/winapi.py` | DPI, SendInput, window management, pause switch |
 | `gcu/auth.py`, `gcu/approve.py` | OAuth and on-PC approval |
 | `gcu/apps.py` | Finding and starting programs |
-| `gcu/ask.py`, `bin/gsa.cmd` | The `gsa` command |
+| `gcu/ask.py`, `bin/gsa.cmd` | The `gsa` command (Windows) |
+| `mac/` | The `gsa` command (macOS, Swift) |
 | `gcu/probe.py` | Experiments on passing images (only with `GCU_PROBE=1`) |
 | `start.ps1` | Starts the tunnel and server and restarts them if they stop |
 | `scripts/` | ngrok token setup, sign-in autostart, local test scripts |
