@@ -7,8 +7,10 @@
 
 | | Windows | macOS |
 |---|---|---|
-| Computer use (MCP) | ✓ | – |
-| `gsa` | ✓ | ✓ → [mac/](mac/README.md) |
+| Computer use (MCP) | [安装](#安装) · [Install](#install) | – |
+| `gsa` 命令行 / CLI | [`bin/gsa.cmd`](bin/gsa.cmd) · [用法](#gsagemini-桌面端命令行把-gemini-当子-agent可选) · [Usage](#gsa-a-command-line-for-the-gemini-desktop-app-optional) | [`mac/`](mac/) · [用法](mac/README.md#中文) · [Usage](mac/README.md#english) |
+
+仓库根目录是 Windows 版，`mac/` 是 macOS 版。The repository root is the Windows version; `mac/` is the macOS version.
 
 > 非 Google 官方项目，与 Google 无关联。Unofficial; not affiliated with or endorsed by Google.
 

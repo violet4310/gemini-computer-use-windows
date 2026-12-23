@@ -44,6 +44,45 @@ private extension AXUIElement {
 private func bringToFront(_ pid: pid_t) {
     AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXFrontmost" as CFString, kCFBooleanTrue)
 }
+/// 启动、重开窗口和弹出删除确认框时，Gemini 会自己跳到前台，没有选项能关掉。
+/// 这里在操作期间盯着前台，一跳出来就切回用户刚才的应用，不等操作做完：后续点击在后台同样有效。
+/// 要用单独线程，因为主线程正阻塞在读写界面上。
+private final class FocusGuard {
+    private let lock = NSLock(), finished = DispatchSemaphore(value: 0)
+    private var running = true, yielding = false
+    /// Gemini 原本就在前台时不干预。
+    init?() {
+        guard let first = NSWorkspace.shared.frontmostApplication, first.bundleIdentifier != Gemini.bundle else { return nil }
+        Thread { [self] in
+            var previous = first.processIdentifier, gemini: pid_t?
+            while lock.withLock({ running }) {
+                // 启动过程中进程才出现，所以每轮补查。
+                gemini = gemini ?? NSRunningApplication.runningApplications(withBundleIdentifier: Gemini.bundle).first?.processIdentifier
+                if let gemini, Self.isFront(gemini) {
+                    if !lock.withLock({ yielding }) { bringToFront(previous) }
+                } else if !Self.isFront(previous) {
+                    // 用户中途换了应用，之后就切回最新的那个。
+                    let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+                    previous = apps.first { $0.processIdentifier != gemini && Self.isFront($0.processIdentifier) }?.processIdentifier ?? previous
+                }
+                usleep(10_000)
+            }
+            if let gemini, Self.isFront(gemini) { bringToFront(previous) }
+            finished.signal()
+        }.start()
+    }
+    /// 后台操作没有响应、确实需要 Gemini 到前台时调用，直到 stop 才切回。
+    func yield() { lock.withLock { yielding = true } }
+    func stop() { lock.withLock { running = false }; finished.wait() }
+
+    /// 逐个应用问是否在前台。NSWorkspace 的前台应用要靠 RunLoop 刷新，在这里会过期；
+    /// 系统级的 AXFocusedApplication 实测取不到值。
+    private static func isFront(_ pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        return app.attr("AXFrontmost") as? Bool == true
+    }
+}
 private struct Page {
     let buttons: [AX], rows: [AX], editors: [AX]
     init(_ window: AX) {
@@ -117,6 +156,7 @@ final class Gemini {
     private let root: AX
     private let window: AX
     private let wasHidden: Bool
+    private var focus: FocusGuard?
     private var page: Page { Page(window) }
 
     static func doctor() throws {
@@ -150,7 +190,8 @@ final class Gemini {
         if launch && found?.windows.isEmpty ?? true {
             // open -g 在后台启动应用，已运行但窗口关了则重新打开窗口。
             // NSWorkspace 的同类接口靠回调返回结果，在没有事件循环的命令行里不方便。
-            let previous = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let focus = FocusGuard()
+            defer { focus?.stop() }
             let open = Process()
             open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             open.arguments = ["-g", "-b", Self.bundle]
@@ -163,11 +204,8 @@ final class Gemini {
                 found = find()
                 return found?.windows.first.map { Page($0).editor != nil } ?? false
             }
-            // 实测重开窗口时 Gemini 会自己激活，-g 拦不住，而且可能晚于窗口出现，所以等一下再切回。
-            if let ax = found?.app, let previous, previous != ax.pid {
-                try? until("", seconds: 1.5) { ax.attr("AXFrontmost") as? Bool == true }
-                if ax.attr("AXFrontmost") as? Bool == true { bringToFront(previous) }
-            }
+            // Gemini 的激活可能晚于窗口出现，多盯一会儿。
+            if focus != nil { pause(1.5) }
         }
         guard let (ax, windows) = found else { throw Failure("Gemini 没有运行") }
         root = ax
@@ -190,18 +228,10 @@ final class Gemini {
         guard done() else { throw Failure(message) }
     }
 
-    // 用辅助功能属性判断和切换前台。NSRunningApplication 的状态要靠 RunLoop 刷新，
-    // 且新系统会拒绝后台进程用 activate 抢占焦点，在命令行里不可靠。
-    private var isFront: Bool { root.attr("AXFrontmost") as? Bool == true }
-
-    /// 操作期间若 Gemini 到了前台（菜单兜底或删除确认框会这样），结束后切回原来的应用。
-    /// 用户中途自己切走时 Gemini 已不在前台，此时不再干预。
+    /// 操作期间不让 Gemini 留在前台。
     private func keepingFocus<T>(_ body: () throws -> T) rethrows -> T {
-        if isFront { return try body() }
-        let previous = NSWorkspace.shared.frontmostApplication
-        defer {
-            if isFront, let pid = previous?.processIdentifier { bringToFront(pid) }
-        }
+        focus = FocusGuard()
+        defer { focus?.stop(); focus = nil }
         return try body()
     }
 
@@ -210,6 +240,8 @@ final class Gemini {
         if shown() { return }
         button.press()
         do { try until(message, seconds: 3, shown) } catch {
+            focus?.yield()
+            // 新系统会拒绝后台进程用 activate 抢占焦点，所以设置辅助功能属性。
             AXUIElementSetAttributeValue(root, "AXFrontmost" as CFString, kCFBooleanTrue)
             pause(0.4)
             if !shown() { button.press() }
@@ -408,7 +440,6 @@ final class Gemini {
             throw Failure("侧栏里没有对话 \(id)，可用 gsa --chats 查看")
         }
         try openChat(id)
-        // 确认框会把 Gemini 带到前台。框一关就切回原应用，核对结果留在后台做。
         try keepingFocus { try deleteCurrent(id) }
         // 列表重排时可能漏读，完整读取连续两次都没有该 ID 才算删除成功。
         var gone = 0

@@ -77,7 +77,8 @@ gsa 只点“允许”，不点“始终允许”。但有些请求本身就只�
 - 运行期间在 Gemini 里切换了对话，会以退出码 4 返回，再用 `--resume ID` 接上。
 - Mac 锁屏时用不了，会直接报错；等待途中锁屏则以退出码 4 返回，解锁后用 `--resume ID` 接上。长时间派活时要让 Mac 保持解锁。
 - 临时对话没有 ID，中断后取不回结果。
-- 删除对话（包括 `--cleanup`）时，确认框会让 Gemini 到前台约 2 秒，然后切回。启动 Gemini 或重新打开窗口时也会闪几秒。
+- 派任务、等回答、追问都在后台。只有删除对话、启动或重开窗口时，Gemini 会自己跳到前台，macOS 没有开关能禁止，gsa 会立刻切回你的应用：实测删除和重开窗口最多约 0.3 秒，删除时常常看不到；完全退出后启动可能稍长。这几秒里你自己点开 Gemini 也会被切回。
+- 想完全不闪：让 Gemini 窗口一直开着（可以最小化），并且不删除对话，或用 `--temporary`。
 - 行内代码的反引号会丢失，代码块正常。
 - 按钮靠界面文字和控件 ID 识别。中英文界面的文字都写了，但只在英文界面实测过（Gemini 1.159.5，2026-12-22）。Gemini 大改版后可能需要更新 `Gemini.swift`。
 
@@ -148,7 +149,8 @@ If `gsa` itself is killed, the task keeps running in Gemini. Get it back with `g
 
 - One task at a time, because Gemini has one window. Other calls queue, for up to `--timeout` seconds.
 - It does not work while the Mac is locked.
-- It runs in the background, except that Gemini comes to the front for a few seconds when it starts, when its window is reopened, and when a chat is deleted (including `--cleanup`).
+- Sending tasks, waiting and following up all happen in the background. Gemini brings itself to the front only when a chat is deleted, when it starts, or when its window is reopened. macOS has no switch to forbid that, so `gsa` switches back at once: at most about 0.3 s when deleting or reopening in our tests, often not visible when deleting, possibly longer on a cold start. If you open Gemini yourself during those few seconds, you are switched back too.
+- For no flash at all, keep the Gemini window open (minimized is fine) and don't delete chats, or use `--temporary`.
 - If you switch chats in Gemini while it waits, it returns exit code 4. Use `--resume ID` to pick the task up again.
 - Temporary chats have no ID, so an interrupted one can't be recovered.
 - Backticks around inline code are lost. Code blocks are fine.
