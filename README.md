@@ -1,22 +1,56 @@
-# Gemini Desktop as a subagent for any AI agent
+# Gemini Desktop Superpowers
 
 ## 你的 Gemini 会员，不该只用来聊天。
 
-**一行命令，把 Gemini 桌面端变成任何 AI agent 的打工仔。** Claude Code、Codex、Antigravity，能跑命令就能指挥它：读图、看 PDF、改代码、操作电脑。
+**给 Gemini 桌面端装上两个超能力：在 Windows 上亲手操作电脑，给任何 AI agent 当打工仔。**
+
+### 🖥️ 官方的“操作电脑”只给了 Mac？Windows 的，这里有。
+
+说一句话，Gemini 就自己看屏幕、点鼠标、敲键盘，把活干完。
+
+- 👀 **真的看得懂屏幕。** 按钮、输入框、菜单、图片里的字全都认得，看不懂的直接截图看。
+- 🖱️ **真的会动手。** 打开软件、填表、打字、保存，网页和 Windows 软件通吃，跨应用也行。
+- 📱 **手机一句话，电脑就开工。** 人躺在沙发上，在手机的 Gemini 里派活，家里的电脑自己动起来。
+- 🎯 **不是演示，是考过试的。** [16 道真实操作题](#测试题bench)，第一遍就过了 15 道，剩下一道修好 bug 后也过了。只看结果判分，不听 Gemini 自己吹。
+
+### 🤖 一行命令，把 Gemini 桌面端变成任何 AI agent 的打工仔。
+
+Claude Code、Codex、Antigravity，能跑命令就能指挥它：读图、看 PDF、改代码、操作电脑，Mac 上还能几个任务同时开工。
+
+```bash
+gsa --new "把这件事干了"
+```
 
 - 🔥 **Antigravity 额度见底？** 换 Gemini 接着干，[两边额度分开算](https://support.google.com/googleone/answer/16286513?hl=en)。
-- 🤖 **AI 指挥 AI。** 派活、追问，一条命令搞定。Mac 上还能审批权限、几个任务同时开工。
+- 🤝 **AI 指挥 AI。** 派活、追问，Mac 上连权限都能审批，全程不用你盯着。
 - 👻 **后台隐身干活。** Mac 上窗口收在 Dock 里，它干它的，你忙你的。
-- 🖥️ **Windows 也能操作电脑。** 给 Gemini 桌面端装上眼睛和手：看懂屏幕，自己点、自己打字。
 - 🔑 **不用 Gemini API key。** 登录了 Gemini 桌面端就能用。
 
-**Your Gemini subscription can do more than chat.** One command turns the desktop app into a subagent for any AI agent that can run a shell command: read images and PDFs, edit code, operate your computer.
+---
+
+## Your Gemini subscription can do more than chat.
+
+**Two superpowers for the Gemini desktop app: hands-on computer use on Windows, and a job as a subagent for any AI agent.**
+
+### 🖥️ Google shipped computer use for the Mac app. Here it is for Windows.
+
+Say what you want. Gemini reads the screen, moves the mouse, types, and gets it done.
+
+- 👀 **It understands the screen.** Buttons, fields, menus, even text inside images. When text is not enough, it takes a screenshot.
+- 🖱️ **It does the work.** Opens apps, fills in forms, types and saves, across websites and Windows apps.
+- 📱 **Start it from your phone.** Send the task in Gemini on your phone, and your PC at home gets to work.
+- 🎯 **Tested, not staged.** [16 real tasks](#bench): 15 passed first time, and the last one passed after a bug fix. Scored on results, not on what Gemini claims.
+
+### 🤖 One command turns it into a subagent for any AI agent.
+
+Claude Code, Codex, Antigravity: anything that can run a shell command can direct it to read images and PDFs, edit code and operate your computer. On a Mac, tasks run in parallel.
 
 - 🔥 **Out of Antigravity quota?** Carry on with Gemini. [Each product has its own limits](https://support.google.com/googleone/answer/16286513?hl=en).
-- 🤖 **AI directing AI.** Send tasks and follow up from the command line. On a Mac, it can also answer permission requests and run tasks in parallel.
+- 🤝 **AI directing AI.** Send tasks and follow up. On a Mac, it can answer permission requests too.
 - 👻 **Works in the background.** On a Mac, the window stays in the Dock while you do something else.
-- 🖥️ **Computer use on Windows.** Gives the Gemini desktop app eyes and hands: it reads the screen, clicks and types.
 - 🔑 **No Gemini API key.** If you are signed in to the desktop app, you are ready.
+
+---
 
 [中文](#中文) · [English](#english)
 
@@ -28,6 +62,8 @@
 仓库根目录是 Windows 版，`mac/` 是 macOS 版。The repository root is the Windows version; `mac/` is the macOS version.
 
 > 非 Google 官方项目，与 Google 无关联。Unofficial; not affiliated with or endorsed by Google.
+>
+> “官方只给了 Mac”依据 2026-12-23 的 [Gemini 桌面端官方页面](https://gemini.google/desktop/)。As of 2026-12-23, that page lists computer use only for the Mac app.
 
 Windows computer use 的工作方式 · How computer use on Windows works:
 
@@ -81,11 +117,11 @@ Gemini 会自己读屏、点击、输入，直到做完。
 需要：Windows 10/11、Python 3.12、Gemini 桌面端（设置里有"已关联的应用 → + 自定义"）。
 
 ```powershell
-git clone https://github.com/violet4310/gemini-computer-use-windows.git
+git clone https://github.com/violet4310/gemini-desktop-superpowers.git
 ```
 
 ```powershell
-cd gemini-computer-use-windows
+cd gemini-desktop-superpowers
 ```
 
 ```powershell
@@ -265,11 +301,11 @@ Every action returns a description of the screen after it. Each tool call takes 
 You need Windows 10/11, Python 3.12, and the Gemini desktop app with "Connected apps → + Custom" in its settings.
 
 ```powershell
-git clone https://github.com/violet4310/gemini-computer-use-windows.git
+git clone https://github.com/violet4310/gemini-desktop-superpowers.git
 ```
 
 ```powershell
-cd gemini-computer-use-windows
+cd gemini-desktop-superpowers
 ```
 
 ```powershell

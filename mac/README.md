@@ -14,8 +14,8 @@
 2. 编译并放进 PATH（需要 Xcode 命令行工具）：
 
    ```bash
-   git clone https://github.com/violet4310/gemini-computer-use-windows.git
-   cd gemini-computer-use-windows/mac
+   git clone https://github.com/violet4310/gemini-desktop-superpowers.git
+   cd gemini-desktop-superpowers/mac
    make && mkdir -p ~/.local/bin && ln -sf "$PWD/gsa" ~/.local/bin/gsa
    ```
 
@@ -115,8 +115,8 @@ It is only the command line. The Windows computer-use MCP server is not included
 2. Build it and put it on your PATH (needs the Xcode command line tools):
 
    ```bash
-   git clone https://github.com/violet4310/gemini-computer-use-windows.git
-   cd gemini-computer-use-windows/mac
+   git clone https://github.com/violet4310/gemini-desktop-superpowers.git
+   cd gemini-desktop-superpowers/mac
    make && mkdir -p ~/.local/bin && ln -sf "$PWD/gsa" ~/.local/bin/gsa
    ```
 
