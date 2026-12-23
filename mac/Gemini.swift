@@ -1,7 +1,7 @@
 import Cocoa
 
 private func pause(_ s: Double) { Thread.sleep(forTimeInterval: s) }
-private var now: Double { ProcessInfo.processInfo.systemUptime }
+var now: Double { ProcessInfo.processInfo.systemUptime }
 private func until(_ message: String, seconds: Double = 5, _ ok: () -> Bool) throws {
     let end = now + seconds
     repeat {
@@ -125,6 +125,49 @@ private struct Page {
     }
 }
 
+/// 同一登录用户的所有 gsa 共享一个 Gemini 窗口，切换对话和操作控件时要独占。
+/// 等 Gemini 干活时放开，别的 gsa 就能同时派任务。进程退出后内核自动释放。
+final class WindowLock {
+    private let fd: Int32
+    private(set) var held = false
+    init(_ url: URL) throws {
+        fd = open(url.path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw Failure("无法打开窗口锁") }
+    }
+    deinit { close(fd) }
+    /// 排队比让并发调用失败后各自重试可靠。返回 false 表示到时间还没排到。
+    func acquire(until deadline: Double, waiting: () -> Void = {}) -> Bool {
+        var told = false
+        while !held {
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 { held = true; break }
+            if !told { waiting(); told = true }
+            guard now < deadline else { return false }
+            usleep(200_000)
+        }
+        return true
+    }
+    func release() { if held { flock(fd, LOCK_UN); held = false } }
+}
+
+/// macOS 自己弹出的权限、密码和安全确认框。它们不属于 Gemini，也只该由人处理，gsa 只负责发现。
+private func systemPrompt() -> String? {
+    let owners = ["com.apple.UserNotificationCenter", "com.apple.SecurityAgent", "com.apple.coreservices.uiagent",
+                  "com.apple.accessibility.universalAccessAuthWarn", "com.apple.LocalAuthentication.UIAgent"]
+    let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    for w in windows {
+        guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+              let bounds = w[kCGWindowBounds as String] as? [String: Double], bounds["Height"] ?? 0 > 60,
+              let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier, owners.contains(id) else { continue }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        // 密码框的文字可能读不到，此时只报告有弹窗。
+        let text = (app.attr("AXWindows") as? [AX] ?? []).flatMap { $0.tree() }.filter { $0.role == "AXStaticText" }.map(\.value).joined(separator: " ")
+        return text.isEmpty ? "系统弹窗（\(w[kCGWindowOwnerName as String] as? String ?? id)）" : text
+    }
+    return nil
+}
+
+enum Decision: String { case allow = "已允许", always = "已始终允许", deny = "已拒绝" }
 struct Reply { let question: String, answer: String, temporary: Bool, chat: String? }
 /// 已发出但还没取回结果的任务，每个对话一份。提问一送达就写，因此等授权、超时、
 /// 或 gsa 被调用方杀掉之后，另一次进程调用都能按对话 ID 找回它。
@@ -146,8 +189,8 @@ struct Job: Codable {
         guard let url = id.map(file) ?? files.max(by: { date($0) < date($1) }), let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(Job.self, from: data)
     }
-    /// 等授权和仍在运行的留着记录，其他失败已经没有结果可取。
-    func settle(_ error: Error) { if ![3, 4].contains((error as? Failure)?.code) { Self.clear(chat) } }
+    /// 等授权、等人处理和仍在运行的留着记录，其他失败已经没有结果可取。
+    func settle(_ error: Error) { if ![3, 4, 5].contains((error as? Failure)?.code) { Self.clear(chat) } }
     static func clear(_ id: String) { try? FileManager.default.removeItem(at: file(id)) }
 }
 
@@ -156,6 +199,7 @@ final class Gemini {
     private let root: AX
     private let window: AX
     private let wasHidden: Bool
+    private let lock: WindowLock?
     private var focus: FocusGuard?
     private var page: Page { Page(window) }
 
@@ -177,7 +221,9 @@ final class Gemini {
         (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
     }
 
-    init(launch: Bool = true) throws {
+    /// lock 由调用方先拿到再传进来。只读检查和停止当前回答不需要锁。
+    init(launch: Bool = true, lock: WindowLock? = nil) throws {
+        self.lock = lock
         guard AXIsProcessTrusted() else { throw Failure("在系统设置 → 隐私与安全性 → 辅助功能中允许当前终端或宿主应用，再重试") }
         guard !Self.locked else { throw Failure("Mac 已锁屏，无法操作 Gemini。请解锁后重试，本次没有执行任何操作") }
         func find() -> (app: AX, windows: [AX])? {
@@ -202,6 +248,10 @@ final class Gemini {
             try until("Gemini 已启动，但没有出现主聊天窗口。请确认已登录", seconds: 30) {
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
                 found = find()
+                // 用户原本没开窗口，所以一出现就收进 Dock。留着不关，下次调用就不用再弹一次。
+                if let w = found?.windows.first, w.attr("AXMinimized") as? Bool == false {
+                    AXUIElementSetAttributeValue(w, "AXMinimized" as CFString, kCFBooleanTrue)
+                }
                 return found?.windows.first.map { Page($0).editor != nil } ?? false
             }
             // Gemini 的激活可能晚于窗口出现，多盯一会儿。
@@ -228,10 +278,15 @@ final class Gemini {
         guard done() else { throw Failure(message) }
     }
 
-    /// 操作期间不让 Gemini 留在前台。
+    /// 操作期间不让 Gemini 留在前台，也不改变窗口的最小化状态：删除确认框会把最小化的窗口还原出来。
     private func keepingFocus<T>(_ body: () throws -> T) rethrows -> T {
+        func minimized() -> Bool { window.attr("AXMinimized") as? Bool == true }
+        let wasMinimized = minimized()
         focus = FocusGuard()
-        defer { focus?.stop(); focus = nil }
+        defer {
+            if wasMinimized && !minimized() { AXUIElementSetAttributeValue(window, "AXMinimized" as CFString, kCFBooleanTrue) }
+            focus?.stop(); focus = nil
+        }
         return try body()
     }
 
@@ -240,6 +295,13 @@ final class Gemini {
         if shown() { return }
         button.press()
         do { try until(message, seconds: 3, shown) } catch {
+            // 最小化时模型菜单不会出现，文件夹菜单可以。临时还原窗口，结束后由 keepingFocus 收回。
+            if window.attr("AXMinimized") as? Bool == true {
+                AXUIElementSetAttributeValue(window, "AXMinimized" as CFString, kCFBooleanFalse)
+                pause(0.6)
+                if !shown() { button.press() }
+                if (try? until(message, seconds: 3, shown)) != nil { return }
+            }
             focus?.yield()
             // 新系统会拒绝后台进程用 activate 抢占焦点，所以设置辅助功能属性。
             AXUIElementSetAttributeValue(root, "AXFrontmost" as CFString, kCFBooleanTrue)
@@ -399,15 +461,25 @@ final class Gemini {
         }
         return (rows.flatMap { $0 ?? [] }, false)
     }
-    /// 找到即点。读完整张列表后再点，按钮引用往往已失效，点击会没有任何效果。
-    private func pressChat(_ id: String) {
-        guard let outline = window.tree().first(where: { $0.role == "AXOutline" }) else { return }
+    /// 找到即用。读完整张列表后再点，按钮引用往往已失效，点击会没有任何效果。
+    private func sidebarItem(_ id: String) -> AX? {
+        guard let outline = window.tree().first(where: { $0.role == "AXOutline" }) else { return nil }
         for row in outline.attr("AXRows") as? [AX] ?? [] {
-            for node in row.children.flatMap({ $0.tree(skip: []) }) where node.id == Self.chatPrefix + id {
-                node.press()
-                return
-            }
+            for node in row.children.flatMap({ $0.tree(skip: []) }) where node.id == Self.chatPrefix + id { return node }
         }
+        return nil
+    }
+    private enum Badge { case running, attention, other }
+    /// 侧栏在标题后面标出任务状态，不用切换到那个对话就能看到。普通聊天没有标记。
+    /// 读不到时返回 other，由调用方切到对话里看，结果仍然正确，只是不能并行。
+    private func badge(_ id: String) -> Badge {
+        for attempt in 0..<5 {
+            if attempt > 0 { pause(0.1) }
+            guard let label = sidebarItem(id)?.label, !label.isEmpty else { continue }
+            let state = label.components(separatedBy: CharacterSet(charactersIn: ",，")).last!.trimmingCharacters(in: .whitespaces)
+            return ["In progress", "进行中"].contains(state) ? .running : ["Needs attention", "需要注意"].contains(state) ? .attention : .other
+        }
+        return .other
     }
     private var currentChat: String? {
         let ids = Set(readChats().list.filter(\.selected).map(\.id))
@@ -429,7 +501,7 @@ final class Gemini {
         }
         // 切换对话可以安全重试。按钮返回值不可靠，以选中的 ID 为准。
         for _ in 0..<4 where currentChat != id {
-            pressChat(id)
+            sidebarItem(id)?.press()
             try? until("", seconds: 2.5) { self.currentChat == id }
         }
         guard currentChat == id else { throw Failure("无法打开对话 \(id)") }
@@ -490,17 +562,23 @@ final class Gemini {
     /// 以提问 q 开头的最近一轮。signature 随界面内容变化，用来判断是否还有进展。
     private struct Turn { var matched = false, answer = "", request: Request?, stopped = false, signature = 0 }
     /// Gemini 在对话里弹出、等待选择的请求，包括授权和“没有备份，是否继续”之类的确认。
-    /// allow 只指单次允许，“始终允许”会改长期设置，从不点击。
+    /// “始终允许”会改 Gemini 的长期设置，只在调用方明确用 --always 时点。
     private struct Request {
-        let title: String, text: String, allow: AX?, deny: AX?
+        let title: String, text: String, options: String, allow: AX?, always: AX?, deny: AX?
         init(_ box: AX) {
             let nodes = box.children, buttons = nodes.filter { $0.role == "AXButton" }
             // 系统会给插入的名称加上不可见的方向控制符，比较前去掉。
             func clean(_ s: String) -> String { s.filter { !"\u{2068}\u{2069}".contains($0) } }
             title = clean(box.label)
             text = clean(nodes.filter { $0.role == "AXStaticText" }.map(\.value).joined(separator: " "))
-            allow = buttons.first { ["Allow","允许","Continue","继续"].contains($0.label) }
-            deny = buttons.first { ["Cancel","取消","Stop","停止","Don’t allow","不允许"].contains($0.label) }
+            options = buttons.map(\.label).filter { !$0.isEmpty }.joined(separator: " / ")
+            // 文件夹、应用、网站和备份提醒的按钮文字各不相同，按授权范围从小到大找。
+            func button(_ labels: String...) -> AX? {
+                labels.lazy.compactMap { l in buttons.first { $0.label.replacingOccurrences(of: "’", with: "'").lowercased() == l } }.first
+            }
+            allow = button("allow once", "允许一次", "allow", "允许", "continue", "继续", "allow for this chat", "在此对话中允许")
+            always = button("always allow", "始终允许")
+            deny = button("don't allow", "不允许", "deny", "拒绝", "decline", "not now", "以后再说", "cancel", "取消", "stop", "停止")
         }
         /// 是否只是请求访问这些文件夹之一。请求里只有名称没有路径，但提问已写明完整路径。
         func isAccess(to folders: [String]) -> Bool {
@@ -584,7 +662,7 @@ final class Gemini {
         let answer: String
         do {
             answer = try waitForReply(q, timeout: o.timeout, agent: agent, repeatedRows: repeated ? p.rows.count : nil,
-                                      allow: o.allow, folders: o.grants, chat: { job?.chat }, matched: { _ = track() })
+                                      grant: o.always ? .always : o.allow ? .allow : nil, folders: o.grants, chat: { job?.chat }, matched: { _ = track() })
         } catch {
             // 临时对话没有 ID，事后无法清理，留着还会挡住下一次调用。
             if o.temporary && o.cleanup && latest(q, page.rows).matched { _ = try? stop(); try? leaveTemporary() }
@@ -596,7 +674,8 @@ final class Gemini {
     }
 
     /// 停止当前回答。返回是否真的停了一个。
-    @discardableResult func stop() throws -> Bool {
+    @discardableResult func stop(_ id: String? = nil) throws -> Bool {
+        if let id { try openChat(id); try? until("", seconds: 3) { self.page.busy } }
         let p = page
         guard let button = p.stop else { return false }
         let hadDraft = p.editor?.value.isEmpty != true
@@ -615,32 +694,36 @@ final class Gemini {
         try reach("临时对话未退出", { self.page.fresh && !self.page.temporary }) { self.page.named("New chat","发起新对话") }
     }
 
-    /// 找回之前的任务继续等结果。allow 不为空时先处理它停下来等的那个授权请求。
-    func resume(_ job: Job, allow: Bool?, timeout: Double) throws -> Reply {
+    /// 找回之前的任务继续等结果。decision 不为空时先处理它停下来等的那个授权请求。
+    func resume(_ job: Job, decision: Decision?, timeout: Double) throws -> Reply {
         let q = job.question
         try openChat(job.chat)
         try until("对话里找不到上次的任务") { self.latest(q, self.page.rows).matched }
-        if let allow {
+        if let decision {
             // 只处理这一个请求。之后再有新的请求，仍交给调用方决定。
             var request: Request?
             try until("任务 \(job.chat) 没有等待授权的请求，可用 gsa --resume \(job.chat) 取结果", seconds: 3) {
                 request = self.latest(q, self.page.rows).request
                 return request != nil
             }
-            if let request { try answer(request, allow: allow, q) }
+            if let request { try answer(request, decision, q) }
         }
         do {
             let answer = try waitForReply(q, timeout: timeout, agent: page.agent, repeatedRows: nil,
-                                          allow: false, folders: job.folders, chat: { job.chat }, matched: {})
+                                          grant: nil, folders: job.folders, chat: { job.chat }, matched: {})
             return Reply(question: q, answer: answer, temporary: false, chat: job.chat)
         } catch { job.settle(error); throw error }
     }
 
-    private func answer(_ request: Request, allow: Bool, _ q: String) throws {
-        guard let button = allow ? request.allow : request.deny else { throw Failure("授权请求里没有对应的按钮：\(request.title)") }
+    private func answer(_ request: Request, _ decision: Decision, _ q: String) throws {
+        // 文件夹等请求没有“始终允许”，只能允许这一次。
+        let decision = decision == .always && request.always == nil ? .allow : decision
+        guard let button = [.allow: request.allow, .always: request.always, .deny: request.deny][decision] ?? nil else {
+            throw Failure("认不出这个请求的按钮，请到 Gemini 窗口处理：\(request.title)", code: 5)
+        }
         button.press()
         try until("授权请求没有响应：\(request.title)", seconds: 8) { self.latest(q, self.page.rows).request?.title != request.title }
-        log("[\(allow ? "已允许" : "已拒绝")] \(request.title)")
+        log("[\(decision.rawValue)] \(request.title)")
     }
 
     /// 回答已经取得后才调用，失败由调用方提示，不影响回答输出。
@@ -656,7 +739,7 @@ final class Gemini {
     }
 
     private func waitForReply(_ q: String, timeout: Double, agent: Bool, repeatedRows: Int?,
-                              allow: Bool, folders: [String], chat: () -> String?, matched: () -> Void) throws -> String {
+                              grant: Decision?, folders: [String], chat: () -> String?, matched: () -> Void) throws -> String {
         func hint(_ s: String) -> String { chat().map { s.replacingOccurrences(of: "ID", with: $0) } ?? "请到 Gemini 查看，勿重复发送" }
         let start = now
         // 客户端偶尔会一直停在“正在回答”而没有内容。按无进展时长判断，不影响仍在推进的长任务。
@@ -665,9 +748,35 @@ final class Gemini {
         // 界面重绘或回答刚结束时会有一瞬间读不到问题，持续一段时间对不上才算对话被切换。
         var last = "", stable = now, bound = false, seen = start
         var signature = 0, progress = start
+        var looked = start, attention: Double?, prompted: Double?
+        let deadline = timeout == 0 ? Double.infinity : start + timeout
+        func timedOut() -> Failure { Failure("等待超时，任务仍在运行。\(hint("用 gsa --resume ID 继续等结果"))", code: chat() == nil ? 2 : 4) }
+        /// 拿回窗口并切到自己的对话。用户正在写草稿等情况切不过去，任务本身不受影响。
+        func takeWindow() throws {
+            guard let id = chat() else { return }
+            guard lock?.acquire(until: deadline) ?? true else { throw timedOut() }
+            looked = now
+            do { try openChat(id) } catch {
+                throw Failure("\(Self.locked ? "Mac 已锁屏" : "\(error)")。任务可能仍在运行，\(hint("稍后用 gsa --resume ID 继续等结果"))", code: 4)
+            }
+        }
         while timeout == 0 || now - start < timeout {
             pause(0.45)
-            let p = page
+            let prompt = systemPrompt()
+            prompted = prompt == nil ? nil : prompted ?? now
+            var state = Badge.other
+            if let id = chat() {
+                state = badge(id)
+                if state == .running { lock?.release() } else if lock?.held == false { try takeWindow() }
+            }
+            var p = page
+            // 别的 gsa 正在用窗口。侧栏标记还是“进行中”就不去抢，偶尔看一眼，以便发现卡住的任务。
+            if state == .running && !latest(q, p.rows).matched {
+                guard now - looked > (prompt == nil ? 60 : 15) else { seen = now; continue }
+                try takeWindow()
+                try? until("", seconds: 3) { self.latest(q, self.page.rows).matched }
+                p = page
+            }
             // 重复提问时，客户端可能短暂保留上一轮的完整答案。
             if let n = repeatedRows, p.rows.count <= n && !bound {
                 seen = now
@@ -681,16 +790,30 @@ final class Gemini {
             // 调用方指定的文件夹直接允许。其他请求可能是发消息、操作应用或联网，
             // 默认立刻交回调用方判断，而不是干等，也不擅自放行。
             if turn.matched, let request = turn.request {
-                guard allow || request.isAccess(to: folders) else {
-                    throw Failure("Gemini 请求授权：\(request.title) \(request.text)\n\(hint("用 gsa --allow --resume ID 允许并继续，或 gsa --deny --resume ID 拒绝并继续"))", code: 3)
+                attention = nil
+                // 报 3 会让调用方去试 --allow，点不了的直接说明要人处理。
+                guard request.allow != nil else {
+                    throw Failure("需要有人到 Mac 前处理：\(request.title) \(request.text)\n选项：\(request.options)\n\(hint("gsa 不认识这些选项。处理后用 gsa --resume ID 继续"))", code: 5)
                 }
-                try answer(request, allow: true, q)
+                guard grant != nil || request.isAccess(to: folders) else {
+                    throw Failure("Gemini 请求授权：\(request.title) \(request.text)\n\(hint("用 gsa --allow --resume ID 允许并继续，或 gsa --deny --resume ID 拒绝并继续"))\(request.always == nil ? "" : "。这个请求可以用 --always 代替 --allow，以后不再询问")", code: 3)
+                }
+                guard lock?.held != false else { try takeWindow(); continue }
+                try answer(request, grant ?? .allow, q)
                 progress = now
                 continue
             }
             // 被停止的回答也带操作栏，不能当成完整结果返回。
             if turn.matched && turn.stopped { throw Failure("回答已被停止") }
+            // 停下来等人，但没有 gsa 能点的选项，例如要求接管屏幕输入密码。标记可能比界面慢几秒。
+            attention = state == .attention ? attention ?? now : nil
+            let stuck = attention.map { now - $0 > 6 } ?? false
+            // 系统弹窗也可能和任务无关，所以还要求任务同时没有进展。
+            if stuck || (prompted.map { now - $0 > 15 } ?? false) && now - progress > 15 && turn.answer.isEmpty {
+                throw Failure("需要有人到 Mac 前处理：\(prompt ?? "请查看 Gemini 窗口")\n\(hint("gsa 不能代为操作。处理后用 gsa --resume ID 继续"))", code: 5)
+            }
             if now - progress > patience {
+                guard lock?.held != false else { try takeWindow(); continue }
                 // 已判定卡住，继续占着只会挡住后面的调用。
                 if turn.matched { _ = try? stop() }
                 throw Failure("Gemini 已 \(Int(patience)) 秒没有任何进展，已停止本次回答")
@@ -698,8 +821,12 @@ final class Gemini {
             if !turn.matched || busy || turn.answer.isEmpty || turn.answer != last {
                 last = turn.answer; stable = now; continue
             }
-            if now-stable >= 1 { return turn.answer }
+            if now-stable >= 1 {
+                // 后续清理要操作窗口，确保返回时仍独占它。
+                guard lock?.held != false else { try takeWindow(); continue }
+                return turn.answer
+            }
         }
-        throw Failure("等待超时，任务仍在运行。\(hint("用 gsa --resume ID 继续等结果"))", code: chat() == nil ? 2 : 4)
+        throw timedOut()
     }
 }

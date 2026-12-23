@@ -48,6 +48,7 @@ gsa --task ~/某项目 "改一下……"          # 让 Gemini 读写这个文�
 | 2 | 失败，原因在标准错误 | 看原因 |
 | 3 | 等待授权 | `gsa --allow --resume ID` 或 `gsa --deny --resume ID` |
 | 4 | 等待超时，任务仍在运行 | `gsa --resume ID` |
+| 5 | 需要有人到 Mac 前处理：系统权限框、密码，或 `gsa` 认不出的选项 | 处理后 `gsa --resume ID` |
 
 `gsa` 自己被杀掉时，任务照样在 Gemini 里继续，也用 `gsa --resume ID` 取回。
 
@@ -60,8 +61,20 @@ gsa --task ~/某项目 "改一下……"          # 让 Gemini 读写这个文�
 | 加了 `--allow` 的任务 | 全部自动允许 |
 
 `--allow --resume ID` 和 `--deny --resume ID` 只处理当前这一个请求，然后继续等结果。
-gsa 只点“允许”，不点“始终允许”。但有些请求本身就只问一次，比如下载 Python 包，允许后长期有效，请求内容里会写明。`--file` 授权的是文件所在的整个文件夹，不是单个文件。
+`--allow` 只允许这一次。应用类的请求可以改用 `--always --resume ID`，以后不再询问，没有这个选项的请求只允许一次。派任务时也能直接加 `--always`。它会改 Gemini 的长期设置。但有些请求本身就只问一次，比如下载 Python 包，允许后长期有效，请求内容里会写明。`--file` 授权的是文件所在的整个文件夹，不是单个文件。
 允许过的文件夹可能留在 Gemini 的“关联的文件夹”里，以后的任务可以直接选用，不需要时在 Gemini 设置里移除。
+
+### 让 Gemini 操作 Mac 应用
+
+Gemini 桌面端自带 computer use（“操作电脑”），用 gsa 派任务就能调用。应用在 Gemini 自己的虚拟屏里运行，不占你的屏幕和鼠标。
+
+```bash
+gsa --new "用操作电脑功能打开计算器，点按钮算 4827 × 37，只输出结果"
+```
+
+- 要先在 Gemini 设置里开启“操作电脑”。
+- 每个没有“始终允许”过的应用，以及保存等敏感操作，都会以退出码 3 请示，用 `--allow --resume ID` 逐个处理。请求内容会写明应用和动作。
+- 提问里写明“必须操作界面，不要心算或用脚本”，否则 Gemini 可能走捷径。
 
 ### 工作方式和取舍
 
@@ -73,12 +86,13 @@ gsa 只点“允许”，不点“始终允许”。但有些请求本身就只�
 
 ### 限制
 
-- 同一时间只等一个任务，因为 Gemini 只有一个窗口。其他调用自动排队，排队时间上限也是 `--timeout`。
-- 运行期间在 Gemini 里切换了对话，会以退出码 4 返回，再用 `--resume ID` 接上。
+- 可以同时运行多个调用，任务会并行。只有发送提问和读取结果时要轮流用窗口，其他调用自动排队。`--chat` 和 `--temporary` 在回答完之前会一直占着窗口。同一个应用不能被两个任务同时操作，Gemini 会让后一个等着。
+- 系统弹窗要持续约 15 秒、且任务没有进展才会报出来。弹窗也可能来自别的应用，所以退出码 5 会附上弹窗文字。
+- 等待期间你可以在 Gemini 里看别的对话，任务有结果时 `gsa` 会切回去读取。如果输入框里有你没发出的草稿，它不会切走，而是以退出码 4 返回，之后用 `--resume ID` 接上。
 - Mac 锁屏时用不了，会直接报错；等待途中锁屏则以退出码 4 返回，解锁后用 `--resume ID` 接上。长时间派活时要让 Mac 保持解锁。
 - 临时对话没有 ID，中断后取不回结果。
 - 派任务、等回答、追问都在后台。只有删除对话、启动或重开窗口时，Gemini 会自己跳到前台，macOS 没有开关能禁止，gsa 会立刻切回你的应用：实测删除和重开窗口最多约 0.3 秒，删除时常常看不到；完全退出后启动可能稍长。这几秒里你自己点开 Gemini 也会被切回。
-- 想完全不闪：让 Gemini 窗口一直开着（可以最小化），并且不删除对话，或用 `--temporary`。
+- 想完全不弹：把 Gemini 窗口最小化，不要关掉，并且不用 `--cleanup`，对话攒着以后一起删。窗口关着时 gsa 必须重新打开它，会弹一下，然后自动收进 Dock。最小化时删除对话，或用 `--mode` 换成另一个模型，窗口会弹出 1～3 秒再收回。
 - 行内代码的反引号会丢失，代码块正常。
 - 按钮靠界面文字和控件 ID 识别。中英文界面的文字都写了，但只在英文界面实测过（Gemini 1.159.5，2026-12-22）。Gemini 大改版后可能需要更新 `Gemini.swift`。
 
@@ -134,6 +148,7 @@ Once the question is sent, the chat ID is written to stderr as `[chat: c_xxx]`. 
 | 2 | Failed; the reason is on stderr | Read the reason |
 | 3 | Waiting for permission | `gsa --allow --resume ID` or `gsa --deny --resume ID` |
 | 4 | Timed out, but the task is still running | `gsa --resume ID` |
+| 5 | Someone has to act at the Mac: a system dialog, a password, or an unrecognised choice | Then `gsa --resume ID` |
 
 If `gsa` itself is killed, the task keeps running in Gemini. Get it back with `gsa --resume ID`.
 
@@ -142,16 +157,29 @@ If `gsa` itself is killed, the task keeps running in Gemini. Get it back with `g
 - Folders you name with `--task`, and the folders that hold your `--file` attachments, are allowed automatically. That covers the whole folder, not just the file.
 - Any other request (another folder, network, controlling apps, sending messages, continuing without a backup) returns exit code 3 with the request on stderr.
 - `gsa --allow "task"` allows every request in that task.
-- `gsa` clicks "Allow", never "Always allow". Some requests are only asked once, such as downloading Python packages, so allowing those is permanent. The request text says so.
+- `--allow` allows it once. For app requests you can use `--always --resume ID` instead: Gemini stops asking about that app. Requests without that option are allowed once. You can also add `--always` when sending a task. It changes a long-term Gemini setting. Some requests are only asked once, such as downloading Python packages, so allowing those is permanent. The request text says so.
 - Allowed folders may stay in Gemini's connected folders. Remove them in Gemini's settings if you no longer want them there.
+
+### Let Gemini operate Mac apps
+
+The Gemini app has its own computer use. Tasks sent with gsa can use it, and the apps run on Gemini's virtual display, away from your screen and mouse.
+
+```bash
+gsa --new "Use computer use to open Calculator, click the buttons for 4827 × 37, and output only the result"
+```
+
+- Turn on computer use in Gemini's settings first.
+- Each app you have not set to "Always allow", and sensitive steps such as saving, return exit code 3. Handle them one by one with `--allow --resume ID`. The request names the app and the action.
+- Say in the task that Gemini must use the interface; otherwise it may take a shortcut.
 
 ### Limits
 
-- One task at a time, because Gemini has one window. Other calls queue, for up to `--timeout` seconds.
+- You can run several calls at once and the tasks run in parallel. Calls only take turns using the window to send prompts and read results. `--chat` and `--temporary` hold the window until they are answered. Two tasks cannot operate the same app at once; Gemini makes the second one wait.
+- Exit code 5 means someone has to act at the Mac: a macOS permission dialog, a password, or a choice `gsa` does not recognise. A system dialog is reported after about 15 seconds without progress, with its text, because it may belong to another app. Then use `--resume ID`.
 - It does not work while the Mac is locked.
 - Sending tasks, waiting and following up all happen in the background. Gemini brings itself to the front only when a chat is deleted, when it starts, or when its window is reopened. macOS has no switch to forbid that, so `gsa` switches back at once: at most about 0.3 s when deleting or reopening in our tests, often not visible when deleting, possibly longer on a cold start. If you open Gemini yourself during those few seconds, you are switched back too.
-- For no flash at all, keep the Gemini window open (minimized is fine) and don't delete chats, or use `--temporary`.
-- If you switch chats in Gemini while it waits, it returns exit code 4. Use `--resume ID` to pick the task up again.
+- For no pop-up at all, minimize the Gemini window instead of closing it, skip `--cleanup`, and delete chats later in one go. If the window is closed, gsa has to reopen it: it shows briefly, then goes to the Dock. While minimized, deleting a chat or switching to another model with `--mode` shows the window for 1–3 s before it is minimized again.
+- You can look at other chats in Gemini while a task runs. `gsa` switches back to read the result. If you have an unsent draft, it leaves the window alone and returns exit code 4; use `--resume ID` later.
 - Temporary chats have no ID, so an interrupted one can't be recovered.
 - Backticks around inline code are lost. Code blocks are fine.
 - It finds controls by their text and IDs. Labels for the English and Chinese UI are included, but only the English UI was tested (Gemini 1.159.5, 2026-12-22). A redesign may need changes in `Gemini.swift`.

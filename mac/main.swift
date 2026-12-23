@@ -12,6 +12,7 @@ gsa · Gemini SubAgent for macOS
 选项
   --task FOLDER      新建任务，并允许 Gemini 访问这个文件夹。写路径，或已关联文件夹的名称
   --allow            允许 Gemini 在本次任务中提出的所有授权请求
+  --always           同 --allow，并对能选的请求点“始终允许”，以后不再询问
   --chat             新建普通聊天，不用任务模式
   --temporary        新建临时对话，不进历史，也不保存本地副本
   --mode NAME        选择模型
@@ -24,19 +25,22 @@ gsa · Gemini SubAgent for macOS
   Gemini 请求访问 --task 或 --file 指定的文件夹时会自动允许。请求其他权限（联网、
   操作应用、发消息等）时以退出码 3 返回，请求内容写在标准错误里，再选择：
   gsa --allow --resume ID   允许这一个请求，继续等待结果
+  gsa --always --resume ID  始终允许，以后不再询问。没有这个选项的请求只允许一次
   gsa --deny --resume ID    拒绝这一个请求，继续等待结果
   不写 --resume 则处理最近的任务。
 
 管理
   gsa --chats            列出侧栏对话的 ID 和标题
   gsa --delete-chat ID   按 ID 删除对话，可多次指定，不可恢复
-  gsa --stop             停止 Gemini 正在进行的回答
+  gsa --stop             停止窗口里正在进行的回答，加 --resume ID 则停止指定对话
   gsa --modes            列出可选模型
   gsa --doctor           检查权限和窗口，不发送
 
 --file 会把文本直接拼进问题。图片、PDF 等其他文件会新建任务，由 Gemini 按路径原地读取。
 回答写到标准输出，对话 ID 等信息写到标准错误。
-退出码 0 成功，2 失败，3 等待授权，4 任务仍在运行，可用 --resume 继续等。多个调用会自动排队。
+退出码 0 成功，2 失败，3 等待授权，4 任务仍在运行，可用 --resume 继续等，
+5 需要有人到 Mac 前处理（系统权限框、密码等），处理后用 --resume 继续。
+可以同时运行多个调用，任务会并行。--chat 和 --temporary 等回答时会让其他调用排队。
 """
 struct Failure: Error, CustomStringConvertible {
     let description: String, code: Int32
@@ -52,7 +56,7 @@ func log(_ s: String) { FileHandle.standardError.write(Data((s+"\n").utf8)) }
 
 struct Options {
     var new = false, chat = false, temporary = false, save = true, dry = false
-    var allow = false, deny = false
+    var allow = false, always = false, deny = false
     var stop = false, modes = false, doctor = false, chats = false, cleanup = false
     var prompt: String?, folder: String?, mode: String?
     var conversation: String?
@@ -60,7 +64,7 @@ struct Options {
     var timeout = 3600.0
     var task: Bool { new && !chat && !temporary }
     /// 不带问题：回到之前的任务，处理授权或取结果。
-    var resume: Bool { prompt == nil && (allow || deny || conversation != nil) }
+    var resume: Bool { prompt == nil && !stop && (allow || always || deny || conversation != nil) }
     /// --task 写的是路径时的真实位置。不含斜杠的当作已关联文件夹的名称，避免与当前目录下的同名文件夹混淆。
     var folderPath: String? { folder.flatMap { $0.contains("/") || [".", "..", "~"].contains($0) ? canonicalPath($0) : nil } }
     /// 调用方明确交给 Gemini 的文件夹名称。
@@ -92,6 +96,7 @@ struct Options {
                 case "--temporary": temporary = true; new = true; save = false
                 case "--cleanup": cleanup = true
                 case "--allow": allow = true
+                case "--always": always = true
                 case "--deny": deny = true
                 case "--chats": chats = true
                 case "--stop": stop = true
@@ -122,7 +127,8 @@ struct Options {
             var isFolder: ObjCBool = false
             guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue else { throw Failure("找不到文件夹：\(path)") }
         }
-        if deny && (allow || prompt != nil) { throw Failure("--deny 只能单独使用，用来拒绝正在等待的授权") }
+        if [allow, always, deny].filter({ $0 }).count > 1 { throw Failure("--allow、--always 和 --deny 只能选一个") }
+        if deny && prompt != nil { throw Failure("--deny 只能单独使用，用来拒绝正在等待的授权") }
         if conversation != nil {
             if chat || temporary || explicitNew { throw Failure("--resume 是回到已有对话，不能与 --new、--chat 或 --temporary 一起使用") }
             // 已关联文件夹只能在新建任务时选，追问时靠完整路径让 Gemini 请求访问。
@@ -138,7 +144,7 @@ struct Options {
         let standalone = [modes, doctor, chats, stop, resume, !deletions.isEmpty].filter { $0 }.count
         if standalone > 0 {
             guard standalone == 1 && prompt == nil && texts.isEmpty && mode == nil && !new && !dry else {
-                throw Failure("--modes、--doctor、--chats、--stop、--delete-chat，以及不带问题的 --allow、--deny 需要单独使用")
+                throw Failure("--modes、--doctor、--chats、--stop、--delete-chat，以及不带问题的 --allow、--always、--deny 需要单独使用")
             }
         } else if prompt == nil { throw Failure(usage) }
     }
@@ -183,22 +189,15 @@ func run(_ options: Options) throws {
     let q = options.prompt == nil ? "" : try options.question()
     if options.dry { print(q); return }
     if options.doctor { try Gemini.doctor(); return }
-    // 停止是用来打断正在等待的 gsa 的，不能被它持有的锁挡住。
-    if options.stop { log(try Gemini(launch: false).stop() ? "[已停止]" : "[没有正在进行的回答]"); return }
+    // 停止当前回答是用来打断正在等待的 gsa 的，不能被它持有的锁挡住。指定对话时要切换窗口，仍需排队。
+    if options.stop && options.conversation == nil { log(try Gemini(launch: false).stop() ? "[已停止]" : "[没有正在进行的回答]"); return }
     let state = stateFolder
     try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    // 同一登录用户的所有终端共享一个 Gemini 窗口。进程退出后内核自动释放锁。
-    let fd = open(state.appendingPathComponent("window.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
-    guard fd >= 0 else { throw Failure("无法打开窗口锁") }
-    defer { close(fd) }
-    // 子 agent 常会同时发起几个调用，排队比让它们失败后各自重试可靠。
-    let queued = Date()
-    while flock(fd, LOCK_EX | LOCK_NB) != 0 {
-        if queued.timeIntervalSinceNow > -0.1 { log("[另一个 gsa 正在使用 Gemini，排队中]") }
-        guard options.timeout == 0 || -queued.timeIntervalSinceNow < options.timeout else { throw Failure("排队超时，本次没有发送") }
-        usleep(200_000)
-    }
-    let app = try Gemini()
+    let lock = try WindowLock(state.appendingPathComponent("window.lock"))
+    guard lock.acquire(until: options.timeout == 0 ? .infinity : now + options.timeout,
+                       waiting: { log("[另一个 gsa 正在操作 Gemini 窗口，排队中]") }) else { throw Failure("排队超时，本次没有发送") }
+    let app = try Gemini(lock: lock)
+    if options.stop { log(try app.stop(options.conversation) ? "[已停止]" : "[没有正在进行的回答]"); return }
     if options.modes { print(try app.models(nil).joined(separator: "\n")); return }
     if options.chats { print(try app.chats().joined(separator: "\n")); return }
     if !options.deletions.isEmpty {
@@ -209,7 +208,7 @@ func run(_ options: Options) throws {
     var cleanup = options.cleanup, save = options.save
     if options.resume {
         guard let job = Job.load(options.conversation) else { throw Failure("没有这个任务的记录。结果取回后记录会删除，本地副本在 \(state.path)/ask") }
-        reply = try app.resume(job, allow: options.allow ? true : options.deny ? false : nil, timeout: options.timeout)
+        reply = try app.resume(job, decision: options.allow ? .allow : options.always ? .always : options.deny ? .deny : nil, timeout: options.timeout)
         cleanup = job.cleanup; save = job.save
     } else {
         reply = try app.ask(q, options)
