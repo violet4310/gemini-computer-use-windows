@@ -1,18 +1,35 @@
-# Gemini Desktop: Computer Use for Windows + CLI for Windows and macOS
+# Gemini Desktop as a subagent for any AI agent
 
-**Gemini 桌面端的 computer use 和命令行：让 Windows 上的 Gemini 桌面端看懂屏幕、操作电脑；另附可选的命令行 `gsa`，从命令行给它派活，Windows 和 macOS 都能用。**
-**Computer use and a command line for the Gemini desktop app on Windows: Gemini reads the screen, clicks, types and opens apps. An optional command line, `gsa`, lets other tools hand it work, on Windows and macOS.**
+## 你的 Gemini 会员，不该只用来聊天。
+
+**一行命令，把 Gemini 桌面端变成任何 AI agent 的打工仔。** Claude Code、Codex、Antigravity，能跑命令就能指挥它：读图、看 PDF、改代码、操作电脑。
+
+- 🔥 **Antigravity 额度见底？** 换 Gemini 接着干，[两边额度分开算](https://support.google.com/googleone/answer/16286513?hl=en)。
+- 🤖 **AI 指挥 AI。** 派活、追问，一条命令搞定。Mac 上还能审批权限、几个任务同时开工。
+- 👻 **后台隐身干活。** Mac 上窗口收在 Dock 里，它干它的，你忙你的。
+- 🖥️ **Windows 也能操作电脑。** 给 Gemini 桌面端装上眼睛和手：看懂屏幕，自己点、自己打字。
+- 🔑 **不用 Gemini API key。** 登录了 Gemini 桌面端就能用。
+
+**Your Gemini subscription can do more than chat.** One command turns the desktop app into a subagent for any AI agent that can run a shell command: read images and PDFs, edit code, operate your computer.
+
+- 🔥 **Out of Antigravity quota?** Carry on with Gemini. [Each product has its own limits](https://support.google.com/googleone/answer/16286513?hl=en).
+- 🤖 **AI directing AI.** Send tasks and follow up from the command line. On a Mac, it can also answer permission requests and run tasks in parallel.
+- 👻 **Works in the background.** On a Mac, the window stays in the Dock while you do something else.
+- 🖥️ **Computer use on Windows.** Gives the Gemini desktop app eyes and hands: it reads the screen, clicks and types.
+- 🔑 **No Gemini API key.** If you are signed in to the desktop app, you are ready.
 
 [中文](#中文) · [English](#english)
 
 | | Windows | macOS |
 |---|---|---|
-| Computer use (MCP) | [安装](#安装) · [Install](#install) | – |
+| Computer use | [安装](#安装) · [Install](#install) | Gemini 自带，`gsa` 可直接调用 · [Built in, works with `gsa`](mac/README.md#let-gemini-operate-mac-apps) |
 | `gsa` 命令行 / CLI | [`bin/gsa.cmd`](bin/gsa.cmd) · [用法](#gsagemini-桌面端命令行把-gemini-当子-agent可选) · [Usage](#gsa-a-command-line-for-the-gemini-desktop-app-optional) | [`mac/`](mac/) · [用法](mac/README.md#中文) · [Usage](mac/README.md#english) |
 
 仓库根目录是 Windows 版，`mac/` 是 macOS 版。The repository root is the Windows version; `mac/` is the macOS version.
 
 > 非 Google 官方项目，与 Google 无关联。Unofficial; not affiliated with or endorsed by Google.
+
+Windows computer use 的工作方式 · How computer use on Windows works:
 
 ```
 Gemini (Google cloud) ──https──> ngrok / Cloudflare tunnel ──> 127.0.0.1:8765/mcp  (gcu.server, this PC)

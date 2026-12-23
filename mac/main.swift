@@ -27,6 +27,7 @@ gsa · Gemini SubAgent for macOS
   gsa --allow --resume ID   允许这一个请求，继续等待结果
   gsa --always --resume ID  始终允许，以后不再询问。没有这个选项的请求只允许一次
   gsa --deny --resume ID    拒绝这一个请求，继续等待结果
+  gsa --choose "文字" --resume ID  点指定的选项，用于上面几种都不合适的请求
   不写 --resume 则处理最近的任务。
 
 管理
@@ -39,7 +40,7 @@ gsa · Gemini SubAgent for macOS
 --file 会把文本直接拼进问题。图片、PDF 等其他文件会新建任务，由 Gemini 按路径原地读取。
 回答写到标准输出，对话 ID 等信息写到标准错误。
 退出码 0 成功，2 失败，3 等待授权，4 任务仍在运行，可用 --resume 继续等，
-5 需要有人到 Mac 前处理（系统权限框、密码等），处理后用 --resume 继续。
+5 需要有人到 Mac 前处理（macOS 的权限框、密码等），处理后用 --resume 继续。
 可以同时运行多个调用，任务会并行。--chat 和 --temporary 等回答时会让其他调用排队。
 """
 struct Failure: Error, CustomStringConvertible {
@@ -56,7 +57,7 @@ func log(_ s: String) { FileHandle.standardError.write(Data((s+"\n").utf8)) }
 
 struct Options {
     var new = false, chat = false, temporary = false, save = true, dry = false
-    var allow = false, always = false, deny = false
+    var allow = false, always = false, deny = false, choice: String?
     var stop = false, modes = false, doctor = false, chats = false, cleanup = false
     var prompt: String?, folder: String?, mode: String?
     var conversation: String?
@@ -64,7 +65,8 @@ struct Options {
     var timeout = 3600.0
     var task: Bool { new && !chat && !temporary }
     /// 不带问题：回到之前的任务，处理授权或取结果。
-    var resume: Bool { prompt == nil && !stop && (allow || always || deny || conversation != nil) }
+    var resume: Bool { prompt == nil && !stop && (decision != nil || conversation != nil) }
+    var decision: Decision? { allow ? .allow : always ? .always : deny ? .deny : choice.map { .choose($0) } }
     /// --task 写的是路径时的真实位置。不含斜杠的当作已关联文件夹的名称，避免与当前目录下的同名文件夹混淆。
     var folderPath: String? { folder.flatMap { $0.contains("/") || [".", "..", "~"].contains($0) ? canonicalPath($0) : nil } }
     /// 调用方明确交给 Gemini 的文件夹名称。
@@ -98,6 +100,7 @@ struct Options {
                 case "--allow": allow = true
                 case "--always": always = true
                 case "--deny": deny = true
+                case "--choose": choice = try value(a)
                 case "--chats": chats = true
                 case "--stop": stop = true
                 case "--resume": conversation = try chatID(a)
@@ -127,8 +130,8 @@ struct Options {
             var isFolder: ObjCBool = false
             guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue else { throw Failure("找不到文件夹：\(path)") }
         }
-        if [allow, always, deny].filter({ $0 }).count > 1 { throw Failure("--allow、--always 和 --deny 只能选一个") }
-        if deny && prompt != nil { throw Failure("--deny 只能单独使用，用来拒绝正在等待的授权") }
+        if [allow, always, deny, choice != nil].filter({ $0 }).count > 1 { throw Failure("--allow、--always、--deny 和 --choose 只能选一个") }
+        if (deny || choice != nil) && prompt != nil { throw Failure("--deny 和 --choose 只能单独使用，用来处理正在等待的请求") }
         if conversation != nil {
             if chat || temporary || explicitNew { throw Failure("--resume 是回到已有对话，不能与 --new、--chat 或 --temporary 一起使用") }
             // 已关联文件夹只能在新建任务时选，追问时靠完整路径让 Gemini 请求访问。
@@ -144,7 +147,7 @@ struct Options {
         let standalone = [modes, doctor, chats, stop, resume, !deletions.isEmpty].filter { $0 }.count
         if standalone > 0 {
             guard standalone == 1 && prompt == nil && texts.isEmpty && mode == nil && !new && !dry else {
-                throw Failure("--modes、--doctor、--chats、--stop、--delete-chat，以及不带问题的 --allow、--always、--deny 需要单独使用")
+                throw Failure("--modes、--doctor、--chats、--stop、--delete-chat，以及不带问题的 --allow、--always、--deny、--choose 需要单独使用")
             }
         } else if prompt == nil { throw Failure(usage) }
     }
@@ -208,7 +211,7 @@ func run(_ options: Options) throws {
     var cleanup = options.cleanup, save = options.save
     if options.resume {
         guard let job = Job.load(options.conversation) else { throw Failure("没有这个任务的记录。结果取回后记录会删除，本地副本在 \(state.path)/ask") }
-        reply = try app.resume(job, decision: options.allow ? .allow : options.always ? .always : options.deny ? .deny : nil, timeout: options.timeout)
+        reply = try app.resume(job, decision: options.decision, timeout: options.timeout)
         cleanup = job.cleanup; save = job.save
     } else {
         reply = try app.ask(q, options)

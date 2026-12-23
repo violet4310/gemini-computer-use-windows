@@ -98,24 +98,24 @@ private struct Page {
         buttons = b; rows = r; editors = e
     }
     func button(_ id: String) -> AX? { buttons.first { $0.id == id } }
-    func named(_ labels: String...) -> AX? { buttons.first { labels.contains($0.label) } }
+    /// 按英文原文找按钮，实际匹配当前界面语言。
+    func named(_ english: String) -> AX? { buttons.first { isLabel($0.label, english) } }
     var editor: AX? { editors.count == 1 ? editors.first : nil }
-    var stop: AX? { button("stop_button") ?? named("Stop response","停止回答") }
+    var stop: AX? { button("stop_button") ?? named("Stop response") }
     var busy: Bool { stop != nil }
     var temporary: Bool {
         let help = button("tempChat_button")?.str("AXHelp") ?? ""
         let hint = editor?.label ?? ""
-        return help.contains("Exit temporary") || help.contains("退出临时") ||
-            hint.localizedCaseInsensitiveContains("temporary chat") || hint.contains("临时对话")
+        return hasLabel(help, "Exit temporary chat") || hasLabel(hint, "Temporary chat", "Ask questions in a temporary chat")
     }
-    var task: Bool { ["Assign a task","分配任务"].contains(editor?.label ?? "") }
+    var task: Bool { isLabel(editor?.label ?? "", "Assign a task") }
     /// 已经开始的任务，输入框提示会从“分配任务”变成“接下来做什么”。
-    var agent: Bool { task || ["What’s next?","接下来做什么？"].contains(editor?.label ?? "") }
-    var removeFolder: AX? { buttons.first { ["Remove this selection","移除此选择"].contains($0.str("AXHelp")) } }
+    var agent: Bool { task || isLabel(editor?.label ?? "", "What’s next?") }
+    var removeFolder: AX? { buttons.first { isLabel($0.str("AXHelp"), "Remove this selection") } }
     func selectedFolder(_ name: String) -> Bool {
         // 文件夹与侧栏按钮可能同名，同时核对选择标签、移除按钮及默认入口。
         let chips = buttons.filter { $0.label == name && $0.str("AXHelp") == name }
-        return chips.count == 1 && removeFolder != nil && named("Folders","文件夹") == nil
+        return chips.count == 1 && removeFolder != nil && named("Folders") == nil
     }
     var fresh: Bool { rows.isEmpty && editor != nil && button("chat-input-mode-ask") != nil }
     func checkEmpty(allowBusy: Bool = false) throws {
@@ -167,7 +167,7 @@ private func systemPrompt() -> String? {
     return nil
 }
 
-enum Decision: String { case allow = "已允许", always = "已始终允许", deny = "已拒绝" }
+enum Decision: Equatable { case allow, always, deny, choose(String) }
 struct Reply { let question: String, answer: String, temporary: Bool, chat: String? }
 /// 已发出但还没取回结果的任务，每个对话一份。提问一送达就写，因此等授权、超时、
 /// 或 gsa 被调用方杀掉之后，另一次进程调用都能按对话 ID 找回它。
@@ -317,7 +317,7 @@ final class Gemini {
         guard let selector = page.button("tab_stop_model_selector") else { throw Failure("未找到模型选择器") }
         func normalized(_ name: String) -> String {
             let n = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return ["氦":"helium", "自动":"auto"][n] ?? n
+            return isLabel(n, "Auto") ? "auto" : n == "氦" ? "helium" : n
         }
         func parts(_ s: String) -> [String] { s.components(separatedBy: CharacterSet(charactersIn: ",，")).map(normalized) }
         if let name = target, parts(selector.label).first == normalized(name) { return [name] }
@@ -356,7 +356,7 @@ final class Gemini {
     /// 都没关联时返回 nil：路径已写在提问里，Gemini 会请求访问，再由 waitForReply 允许。
     /// 不走菜单里的“添加新文件夹”，那会弹出系统文件面板，必须到前台操作。
     private func selectFolder(_ o: Options) throws -> String? {
-        guard let folders = page.named("Folders","文件夹") else { throw Failure("找不到文件夹按钮") }
+        guard let folders = page.named("Folders") else { throw Failure("找不到文件夹按钮") }
         // 文件夹列表是 AppKit 弹出菜单，可能只挂在焦点元素的祖先上。
         AXUIElementSetMessagingTimeout(folders, 0.2)
         var listRef: AX?
@@ -415,12 +415,12 @@ final class Gemini {
         if o.new {
             try page.checkEmpty(allowBusy: true)
             if page.temporary && !page.rows.isEmpty { throw Failure("请先自行退出当前临时对话，以免丢失内容") }
-            try reach("新对话未打开，请展开 Gemini 侧栏后重试", { self.page.fresh }) { self.page.named("New chat","发起新对话") }
+            try reach("新对话未打开，请展开 Gemini 侧栏后重试", { self.page.fresh }) { self.page.named("New chat") }
             let toggle = o.task ? "chat-input-mode-assign" : "chat-input-mode-ask"
             try reach("聊天模式切换失败", { self.page.task == o.task }) { self.page.button(toggle) }
             // 客户端会记住上次的文件夹。先移除，避免任务带着无关的访问范围。
             if o.task {
-                try reach("无法移除上次选择的文件夹", { self.page.removeFolder == nil && self.page.named("Folders","文件夹") != nil }) { self.page.removeFolder }
+                try reach("无法移除上次选择的文件夹", { self.page.removeFolder == nil && self.page.named("Folders") != nil }) { self.page.removeFolder }
             }
             if o.folder != nil || !o.attachments.isEmpty {
                 folder = try keepingFocus { try selectFolder(o) }
@@ -476,8 +476,14 @@ final class Gemini {
         for attempt in 0..<5 {
             if attempt > 0 { pause(0.1) }
             guard let label = sidebarItem(id)?.label, !label.isEmpty else { continue }
-            let state = label.components(separatedBy: CharacterSet(charactersIn: ",，")).last!.trimmingCharacters(in: .whitespaces)
-            return ["In progress", "进行中"].contains(state) ? .running : ["Needs attention", "需要注意"].contains(state) ? .attention : .other
+            // 各语言的分隔符不同，但总是标点。只看结尾会把标题“任务进行中”误当成标记。
+            func ends(_ english: String) -> Bool {
+                let label = Labels.plain(label)
+                return Labels.current.all([english]).contains {
+                    label.hasSuffix($0) && label.dropLast($0.count).trimmingCharacters(in: .whitespaces).last?.isPunctuation == true
+                }
+            }
+            return ends("In progress") ? .running : ends("Needs attention") ? .attention : .other
         }
         return .other
     }
@@ -504,7 +510,10 @@ final class Gemini {
             sidebarItem(id)?.press()
             try? until("", seconds: 2.5) { self.currentChat == id }
         }
-        guard currentChat == id else { throw Failure("无法打开对话 \(id)") }
+        guard currentChat == id else {
+            let (list, complete) = readChats()
+            throw Failure(complete && !list.contains { $0.id == id } ? "侧栏里没有对话 \(id)，可能已被删除" : "无法打开对话 \(id)")
+        }
     }
 
     func delete(_ id: String) throws {
@@ -524,10 +533,9 @@ final class Gemini {
 
     /// 只删当前打开的对话，点击确认前再核对一次 ID。任何一步对不上都取消，不删除。
     private func deleteCurrent(_ id: String) throws {
-        let delete = ["Delete","删除"]
         func popups() -> [AX] { root.tree(skip: ["AXOutline","AXScrollBar","AXRow","AXMenuBar"], depth: 20) }
         func item() -> AX? {
-            let found = popups().filter { $0.role == "AXMenuItem" && delete.contains($0.str("AXTitle")) }
+            let found = popups().filter { $0.role == "AXMenuItem" && isLabel($0.str("AXTitle"), "Delete") }
             return found.count == 1 ? found.first : nil
         }
         func sheet() -> AX? { window.tree().first { $0.role == "AXSheet" } }
@@ -546,11 +554,11 @@ final class Gemini {
         var nodes = [AX](), known = false
         try? until("", seconds: 3) {
             nodes = sheet()?.tree() ?? []
-            known = nodes.contains { ["Delete this chat?","要删除此对话吗？"].contains($0.value) }
+            known = nodes.contains { isLabel($0.value, "Delete this chat?") }
             return known
         }
         guard known, currentChat == id,
-              let confirm = nodes.first(where: { $0.id == "action-button-1" && delete.contains($0.label) }) else {
+              let confirm = nodes.first(where: { $0.id == "action-button-1" && isLabel($0.label, "Delete") }) else {
             nodes.first { $0.id == "action-button-2" }?.press()
             throw Failure("删除确认框与目标对话不符，已取消")
         }
@@ -564,25 +572,31 @@ final class Gemini {
     /// Gemini 在对话里弹出、等待选择的请求，包括授权和“没有备份，是否继续”之类的确认。
     /// “始终允许”会改 Gemini 的长期设置，只在调用方明确用 --always 时点。
     private struct Request {
-        let title: String, text: String, options: String, allow: AX?, always: AX?, deny: AX?
+        let title: String, text: String, buttons: [AX], allow: AX?, always: AX?, deny: AX?
+        var options: String { buttons.map(\.label).joined(separator: " / ") }
         init(_ box: AX) {
-            let nodes = box.children, buttons = nodes.filter { $0.role == "AXButton" }
+            let nodes = box.children
+            // 展开说明之类的按钮没有这个前缀，不是选项。
+            let buttons = nodes.filter { $0.role == "AXButton" && $0.id.hasPrefix("tab_stop_") && !$0.label.isEmpty }
+            self.buttons = buttons
             // 系统会给插入的名称加上不可见的方向控制符，比较前去掉。
             func clean(_ s: String) -> String { s.filter { !"\u{2068}\u{2069}".contains($0) } }
             title = clean(box.label)
             text = clean(nodes.filter { $0.role == "AXStaticText" }.map(\.value).joined(separator: " "))
-            options = buttons.map(\.label).filter { !$0.isEmpty }.joined(separator: " / ")
             // 文件夹、应用、网站和备份提醒的按钮文字各不相同，按授权范围从小到大找。
-            func button(_ labels: String...) -> AX? {
-                labels.lazy.compactMap { l in buttons.first { $0.label.replacingOccurrences(of: "’", with: "'").lowercased() == l } }.first
+            func button(_ english: String...) -> AX? {
+                english.lazy.compactMap { l in buttons.first { isLabel($0.label, l) } }.first
             }
-            allow = button("allow once", "允许一次", "allow", "允许", "continue", "继续", "allow for this chat", "在此对话中允许")
-            always = button("always allow", "始终允许")
-            deny = button("don't allow", "不允许", "deny", "拒绝", "decline", "not now", "以后再说", "cancel", "取消", "stop", "停止")
+            allow = button("Allow once", "Allow", "Approve", "Continue", "Allow for this chat")
+            always = button("Always allow")
+            deny = button("Don’t allow", "Deny", "Decline", "Not now", "Cancel", "Stop")
         }
         /// 是否只是请求访问这些文件夹之一。请求里只有名称没有路径，但提问已写明完整路径。
         func isAccess(to folders: [String]) -> Bool {
-            folders.contains { title == "Allow access to \($0)?" || title == "要授予对“\($0)”的访问权限吗？" }
+            let formats = Labels.current.all(["Allow access to %@?"])
+            return folders.contains { name in
+                formats.contains { $0.replacingOccurrences(of: "%1$@", with: "%@").replacingOccurrences(of: "%@", with: Labels.plain(name)) == Labels.plain(title) }
+            }
         }
     }
 
@@ -596,7 +610,7 @@ final class Gemini {
                 turn.matched = true
                 break
             }
-            if nodes.contains(where: { $0.id == "copy-button" && ["Copy response","复制回答"].contains($0.label) }) {
+            if nodes.contains(where: { $0.id == "copy-button" && isLabel($0.label, "Copy response") }) {
                 if answered { break }
                 answered = true
                 // 富文本的外层描述包含代码块和表格，子控件只给出拆散的文本或占位符。
@@ -617,7 +631,7 @@ final class Gemini {
             for node in nodes {
                 let label = node.label, value = node.value
                 hash.combine(label); hash.combine(value)
-                if [label, value].contains(where: { ["You stopped this response","你已让系统停止回答"].contains($0) }) { turn.stopped = true }
+                if [label, value].contains(where: { isLabel($0, "You stopped this response") }) { turn.stopped = true }
             }
         }
         turn.signature = hash.finalize()
@@ -691,7 +705,7 @@ final class Gemini {
     }
     private func leaveTemporary() throws {
         guard page.temporary else { throw Failure("当前不是临时对话") }
-        try reach("临时对话未退出", { self.page.fresh && !self.page.temporary }) { self.page.named("New chat","发起新对话") }
+        try reach("临时对话未退出", { self.page.fresh && !self.page.temporary }) { self.page.named("New chat") }
     }
 
     /// 找回之前的任务继续等结果。decision 不为空时先处理它停下来等的那个授权请求。
@@ -717,13 +731,22 @@ final class Gemini {
 
     private func answer(_ request: Request, _ decision: Decision, _ q: String) throws {
         // 文件夹等请求没有“始终允许”，只能允许这一次。
-        let decision = decision == .always && request.always == nil ? .allow : decision
-        guard let button = [.allow: request.allow, .always: request.always, .deny: request.deny][decision] ?? nil else {
-            throw Failure("认不出这个请求的按钮，请到 Gemini 窗口处理：\(request.title)", code: 5)
+        let button: AX?
+        switch decision {
+        case .allow: button = request.allow
+        case .always: button = request.always ?? request.allow
+        case .deny: button = request.deny
+        case .choose(let text):
+            let matches = request.buttons.filter { Labels.plain($0.label) == Labels.plain(text) }
+            button = matches.count == 1 ? matches[0] : nil
         }
+        guard let button else {
+            throw Failure("这个请求没有对应的选项：\(request.title)\n选项：\(request.options)\n用 gsa --choose \"选项文字\" --resume ID 选择", code: 3)
+        }
+        let label = button.label
         button.press()
         try until("授权请求没有响应：\(request.title)", seconds: 8) { self.latest(q, self.page.rows).request?.title != request.title }
-        log("[\(decision.rawValue)] \(request.title)")
+        log("[已选择 \(label)] \(request.title)")
     }
 
     /// 回答已经取得后才调用，失败由调用方提示，不影响回答输出。
@@ -791,12 +814,12 @@ final class Gemini {
             // 默认立刻交回调用方判断，而不是干等，也不擅自放行。
             if turn.matched, let request = turn.request {
                 attention = nil
-                // 报 3 会让调用方去试 --allow，点不了的直接说明要人处理。
-                guard request.allow != nil else {
-                    throw Failure("需要有人到 Mac 前处理：\(request.title) \(request.text)\n选项：\(request.options)\n\(hint("gsa 不认识这些选项。处理后用 gsa --resume ID 继续"))", code: 5)
-                }
-                guard grant != nil || request.isAccess(to: folders) else {
-                    throw Failure("Gemini 请求授权：\(request.title) \(request.text)\n\(hint("用 gsa --allow --resume ID 允许并继续，或 gsa --deny --resume ID 拒绝并继续"))\(request.always == nil ? "" : "。这个请求可以用 --always 代替 --allow，以后不再询问")", code: 3)
+                // 没见过的选项不替调用方猜，列出来由它选。
+                guard request.allow != nil && (grant != nil || request.isAccess(to: folders)) else {
+                    let how = request.allow == nil ? "用 gsa --choose \"选项文字\" --resume ID 选择并继续"
+                        : "用 gsa --allow --resume ID 允许并继续，或 gsa --deny --resume ID 拒绝并继续" +
+                          (request.always == nil ? "" : "。这个请求可以用 --always 代替 --allow，以后不再询问")
+                    throw Failure("Gemini 请求授权：\(request.title) \(request.text)\n选项：\(request.options)\n\(hint(how))", code: 3)
                 }
                 guard lock?.held != false else { try takeWindow(); continue }
                 try answer(request, grant ?? .allow, q)

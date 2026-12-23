@@ -59,7 +59,7 @@ class CLI(unittest.TestCase):
                      ['--chats','--modes'], ['--chats','q'], ['--modes','q'],
                      ['--temporary','--task','Desktop','q'],
                      ['--chat','--task','Desktop','q'], ['--chat','--temporary','q'],
-                     ['--deny','q'], ['--always','--allow'], ['--always','--deny'], ['--always','--modes'], ['--resume','标题','q'], ['--resume','c_1','--new','q'], ['--resume','c_1','--chat','q'],
+                     ['--deny','q'], ['--always','--allow'], ['--choose'], ['--choose','A','q'], ['--choose','A','--deny'], ['--always','--deny'], ['--always','--modes'], ['--resume','标题','q'], ['--resume','c_1','--new','q'], ['--resume','c_1','--chat','q'],
                      ['--resume','c_1','--cleanup','q'], ['--resume','c_1','--chats'], ['--resume','c_1','--task','Desktop','q'], ['--allow','--deny'], ['--allow','--modes'], ['--task','./none','q'], ['--new','x','y']]:
             with self.subTest(args=args):
                 result = run(*args)
