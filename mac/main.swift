@@ -11,6 +11,8 @@ gsa · Gemini SubAgent for macOS
 
 选项
   --task FOLDER      新建任务，并允许 Gemini 访问这个文件夹。写路径，或已关联文件夹的名称
+  --ssh HOST[:FOLDER]  让 Gemini 操作这台远程机器。写 用户@主机 或 ~/.ssh/config 里的名称，
+                     要能免密登录。可与 --task 或 --resume 同用
   --allow            允许 Gemini 在本次任务中提出的所有授权请求
   --always           同 --allow，并对能选的请求点“始终允许”，以后不再询问
   --chat             新建普通聊天，不用任务模式
@@ -22,7 +24,8 @@ gsa · Gemini SubAgent for macOS
   --dry-run          仅预览拼接后的提问，不连接 Gemini
 
 授权
-  Gemini 请求访问 --task 或 --file 指定的文件夹时会自动允许。请求其他权限（联网、
+  Gemini 请求访问 --task 或 --file 指定的文件夹，或在 --ssh 指定的机器上执行命令时，
+  会自动允许，包括修改和删除。请求其他权限（联网、
   操作应用、发消息等）时以退出码 3 返回，请求内容写在标准错误里，再选择：
   gsa --allow --resume ID   允许这一个请求，继续等待结果
   gsa --always --resume ID  始终允许，以后不再询问。没有这个选项的请求只允许一次
@@ -60,7 +63,7 @@ struct Options {
     var allow = false, always = false, deny = false, choice: String?
     var stop = false, modes = false, doctor = false, chats = false, cleanup = false
     var prompt: String?, folder: String?, mode: String?
-    var conversation: String?
+    var conversation: String?, remote: Remote?
     var texts: [String] = [], attachments: [String] = [], deletions: [String] = []
     var timeout = 3600.0
     var task: Bool { new && !chat && !temporary }
@@ -112,6 +115,7 @@ struct Options {
                 case "--modes": modes = true
                 case "--doctor": doctor = true
                 case "--task": folder = try value(a); new = true
+                case "--ssh": remote = try Remote(value(a)); new = true
                 case "--file": files.append(try value(a))
                 case "--dry-run": dry = true
                 case "--timeout":
@@ -138,8 +142,8 @@ struct Options {
             if folder != nil && folderPath == nil { throw Failure("与 --resume 一起使用时，--task 要写文件夹路径") }
             new = false
         } else if !attachments.isEmpty { new = true }
-        if (temporary || chat) && (folder != nil || !attachments.isEmpty) {
-            throw Failure("图片、附件和 --task 需要任务模式，不能与 --chat 或 --temporary 一起使用")
+        if (temporary || chat) && (folder != nil || remote != nil || !attachments.isEmpty) {
+            throw Failure("图片、附件、--task 和 --ssh 需要任务模式，不能与 --chat 或 --temporary 一起使用")
         }
         if temporary && chat { throw Failure("--chat 和 --temporary 只能选一个") }
         // 不带 --new 时当前对话里可能有用户自己的内容，不能整条删掉。
@@ -183,6 +187,7 @@ struct Options {
             text += "\n\n请直接读取以下本地文件，不要搜索其他位置：\n" + attachments.joined(separator: "\n")
         }
         if let path = folderPath { text += "\n\n工作文件夹：\n\(path)" }
+        if let remote { text += "\n\n" + remote.instructions }
         guard text.count <= 400_000, !text.contains("\0") else { throw Failure("问题含空字节或超过 40 万字符") }
         return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
     }

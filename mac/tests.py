@@ -46,6 +46,12 @@ class CLI(unittest.TestCase):
             self.assertEqual(out.stdout, f'题\n\n工作文件夹：\n{Path(temp).resolve()}\n')
             self.assertEqual(run('--task', 'Desktop', '题').stdout, '题\n')
 
+    def test_remote(self):
+        out = run('--ssh', 'me@example.com:~/a b', '题').stdout
+        self.assertTrue(out.startswith('题\n\n远程机器：me@example.com\n远程工作文件夹：~/a b\n'))
+        self.assertIn("-o BatchMode=yes me@example.com 'cd ", out)
+        self.assertNotIn('远程工作文件夹', run('--resume', 'c_1a', '--ssh', 'host', '题').stdout)
+
     def test_resume(self):
         self.assertEqual(run('--resume', 'c_1a', '题').stdout, '题\n')
         with TemporaryDirectory() as temp:
@@ -60,7 +66,7 @@ class CLI(unittest.TestCase):
                      ['--temporary','--task','Desktop','q'],
                      ['--chat','--task','Desktop','q'], ['--chat','--temporary','q'],
                      ['--deny','q'], ['--always','--allow'], ['--choose'], ['--choose','A','q'], ['--choose','A','--deny'], ['--always','--deny'], ['--always','--modes'], ['--resume','标题','q'], ['--resume','c_1','--new','q'], ['--resume','c_1','--chat','q'],
-                     ['--resume','c_1','--cleanup','q'], ['--resume','c_1','--chats'], ['--resume','c_1','--task','Desktop','q'], ['--allow','--deny'], ['--allow','--modes'], ['--task','./none','q'], ['--new','x','y']]:
+                     ['--resume','c_1','--cleanup','q'], ['--resume','c_1','--chats'], ['--resume','c_1','--task','Desktop','q'], ['--allow','--deny'], ['--allow','--modes'], ['--task','./none','q'], ['--ssh','q'], ['--ssh','-x','q'], ['--ssh','a;b','q'], ['--ssh','host','--chat','q'], ['--ssh','host','--temporary','q'], ['--ssh','host','--modes'], ['--new','x','y']]:
             with self.subTest(args=args):
                 result = run(*args)
                 self.assertEqual(result.returncode, 2)

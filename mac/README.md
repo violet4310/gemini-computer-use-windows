@@ -57,6 +57,7 @@ gsa --task ~/某项目 "改一下……"          # 让 Gemini 读写这个文�
 | 请求 | 处理 |
 |---|---|
 | 访问 `--task` 或 `--file` 指定的文件夹 | 自动允许 |
+| 在 `--ssh` 指定的机器上执行命令 | 自动允许 |
 | 其他（别的文件夹、联网、操作应用、发消息、没有备份是否继续等） | 退出码 3，请求内容写到标准错误 |
 | 加了 `--allow` 的任务 | 全部自动允许 |
 
@@ -78,17 +79,16 @@ gsa --new "用操作电脑功能打开计算器，点按钮算 4827 × 37，只�
 
 ### 让 Gemini 操作远程服务器
 
-Gemini 执行命令的沙箱读不到 `~/.ssh`，不能直接登录。先在 Mac 上登录好，让它借用这条连接：
-
 ```bash
-dir=$(mktemp -d /tmp/gsa.XXXXXX)
-ssh -fNM -S "$dir/ssh" -o ControlPersist=15m 用户@主机 >/dev/null 2>&1
-gsa --new "看看服务器的磁盘占用，只读。命令格式：ssh -S $dir/ssh -o BatchMode=yes 用户@主机 '远程命令'"
-ssh -S "$dir/ssh" -O exit 用户@主机; rm -r "$dir"
+gsa --ssh 用户@主机:~/项目 "修好测试并运行"
+gsa --task ~/本地项目 --ssh 用户@主机:~/项目 "把本地改动传上去，跑一遍测试"
 ```
 
-- 没有选择把 `~/.ssh` 授权给 Gemini，因为那样它能读写私钥。借用连接时它碰不到私钥，断开后就不能再登录。
-- 连接开着时，Gemini 拥有该账号的全部权限。每条命令都会以退出码 3 请示，看清再用 `--allow --resume ID` 放行，不要预先加 `--allow`。命令的输出会发给 Gemini。
+- 先确认 `ssh 用户@主机` 不用输密码就能登录。端口、跳板机等写在 `~/.ssh/config`，`--ssh` 后面写那里的名称即可。
+- **在这台机器上执行的命令全部自动允许，包括修改和删除。** 工作文件夹只是告诉 Gemini 在哪里干活，不是限制。Gemini 拥有该账号的全部权限，命令和输出会发给 Google。
+- 自动允许只认“整条命令就是发往这台机器的一个 ssh”，前后夹带别的就会照常以退出码 3 请示。
+- Gemini 的命令沙箱读不到 `~/.ssh`，所以由 gsa 登录，Gemini 借用这条连接。没有选择把 `~/.ssh` 授权给它，那样它能读写私钥。连接闲置 8 小时后自动断开，立即断开用 `ssh -S /tmp/gsa-$(id -u)/用户@主机 -O exit 用户@主机`。
+- 它是逐条执行远程命令，不是把整个项目打开成远程工作区。
 
 ### 工作方式和取舍
 
@@ -112,7 +112,7 @@ ssh -S "$dir/ssh" -O exit 用户@主机; rm -r "$dir"
 
 ### 开发
 
-`main.swift` 是参数、文件和输出，`Gemini.swift` 是界面操作，`Labels.swift` 从 Gemini 安装包读取各语言的界面文字。`make test` 跑离线测试，不连接 Gemini。
+`main.swift` 是参数、文件和输出，`Gemini.swift` 是界面操作，`Labels.swift` 从 Gemini 安装包读取各语言的界面文字，`Remote.swift` 管远程连接和自动允许的判断。`make test` 跑离线测试，不连接 Gemini。
 `skills/gsa/SKILL.md` 是给 Claude 和 Codex 的调用说明。
 
 ---
@@ -169,6 +169,7 @@ If `gsa` itself is killed, the task keeps running in Gemini. Get it back with `g
 ### Permissions
 
 - Folders you name with `--task`, and the folders that hold your `--file` attachments, are allowed automatically. That covers the whole folder, not just the file.
+- Commands on the machine you name with `--ssh` are allowed automatically.
 - Any other request (another folder, network, controlling apps, sending messages, continuing without a backup) returns exit code 3 with the request on stderr.
 - `gsa --allow "task"` allows every request in that task.
 - `--allow` allows it once. For app requests you can use `--always --resume ID` instead: Gemini stops asking about that app. Requests without that option are allowed once. You can also add `--always` when sending a task. It changes a long-term Gemini setting. For choices `gsa` has not seen before, the message lists the options; pick one with `--choose "option text" --resume ID`. Some requests are only asked once, such as downloading Python packages, so allowing those is permanent. The request text says so.
@@ -188,17 +189,16 @@ gsa --new "Use computer use to open Calculator, click the buttons for 4827 × 37
 
 ### Let Gemini work on a remote server
 
-Gemini runs commands in a sandbox that cannot read `~/.ssh`, so it cannot log in by itself. Log in on the Mac first and let it borrow that connection:
-
 ```bash
-dir=$(mktemp -d /tmp/gsa.XXXXXX)
-ssh -fNM -S "$dir/ssh" -o ControlPersist=15m user@host >/dev/null 2>&1
-gsa --new "Check disk usage on my server, read-only. Command format: ssh -S $dir/ssh -o BatchMode=yes user@host 'remote command'"
-ssh -S "$dir/ssh" -O exit user@host; rm -r "$dir"
+gsa --ssh user@host:~/project "fix the tests and run them"
+gsa --task ~/project --ssh user@host:~/project "upload my local changes and run the tests"
 ```
 
-- Do not give Gemini `~/.ssh` instead: it could then read and change your private key. With a borrowed connection it never touches the key, and it cannot log in again once you disconnect.
-- While the connection is open, Gemini has all the rights of that account. Each command returns exit code 3; read it, then use `--allow --resume ID`. Do not add `--allow` up front. Command output is sent to Gemini.
+- `ssh user@host` must already work without a password. Put ports and jump hosts in `~/.ssh/config` and pass the name you use there.
+- **Every command on that machine is allowed automatically, including changes and deletions.** The folder only tells Gemini where to work; it is not a limit. Gemini has all the rights of that account, and commands and their output are sent to Google.
+- Only a command that is exactly one ssh call to that machine is allowed. Anything added before or after it returns exit code 3 as usual.
+- Gemini's command sandbox cannot read `~/.ssh`, so `gsa` logs in and Gemini borrows the connection. Giving it `~/.ssh` would let it read and change your private key. The connection closes after 8 idle hours; to close it now, run `ssh -S /tmp/gsa-$(id -u)/user@host -O exit user@host`.
+- Gemini runs remote commands one at a time. It does not open the project as a remote workspace.
 
 ### Limits
 
@@ -214,4 +214,4 @@ ssh -S "$dir/ssh" -O exit user@host; rm -r "$dir"
 
 ### Development
 
-`main.swift` handles options, files and output; `Gemini.swift` drives the app; `Labels.swift` reads the UI text for each language from the Gemini app. `make test` runs offline tests that never contact Gemini.
+`main.swift` handles options, files and output; `Gemini.swift` drives the app; `Labels.swift` reads the UI text for each language from the Gemini app; `Remote.swift` handles the SSH connection and decides which remote commands are allowed. `make test` runs offline tests that never contact Gemini.

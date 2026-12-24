@@ -172,7 +172,7 @@ struct Reply { let question: String, answer: String, temporary: Bool, chat: Stri
 /// 已发出但还没取回结果的任务，每个对话一份。提问一送达就写，因此等授权、超时、
 /// 或 gsa 被调用方杀掉之后，另一次进程调用都能按对话 ID 找回它。
 struct Job: Codable {
-    let question: String, chat: String, folders: [String], cleanup: Bool, save: Bool
+    let question: String, chat: String, folders: [String], remote: Remote?, cleanup: Bool, save: Bool
     private static let folder = stateFolder.appendingPathComponent("tasks")
     private static func file(_ id: String) -> URL { folder.appendingPathComponent(id + ".json") }
     func store() {
@@ -401,6 +401,8 @@ final class Gemini {
     private func prepare(_ o: Options) throws -> String? {
         var folder: String?
         // 离开正在执行的任务不会中断它，所以新建时不要求当前对话空闲。
+        // 登录不上就不必打扰 Gemini。
+        try o.remote?.connect()
         if let id = o.conversation {
             try openChat(id)
             // 历史消息分批加载，行数稳定后才能判断有没有新内容。
@@ -410,7 +412,7 @@ final class Gemini {
                 defer { count = n }
                 return n > 0 && n == count
             }
-            if !o.grants.isEmpty && !page.agent { throw Failure("对话 \(id) 是普通聊天，不能读取本地文件。请用 --new 新建任务") }
+            if (!o.grants.isEmpty || o.remote != nil) && !page.agent { throw Failure("对话 \(id) 是普通聊天，不能读取文件或执行命令。请用 --new 新建任务") }
         }
         if o.new {
             try page.checkEmpty(allowBusy: true)
@@ -572,7 +574,7 @@ final class Gemini {
     /// Gemini 在对话里弹出、等待选择的请求，包括授权和“没有备份，是否继续”之类的确认。
     /// “始终允许”会改 Gemini 的长期设置，只在调用方明确用 --always 时点。
     private struct Request {
-        let title: String, text: String, buttons: [AX], allow: AX?, always: AX?, deny: AX?
+        let title: String, text: String, command: String?, buttons: [AX], allow: AX?, always: AX?, deny: AX?
         var options: String { buttons.map(\.label).joined(separator: " / ") }
         init(_ box: AX) {
             let nodes = box.children
@@ -583,7 +585,10 @@ final class Gemini {
             func clean(_ s: String) -> String { s.filter { !"\u{2068}\u{2069}".contains($0) } }
             title = clean(box.label)
             // 命令较长时 Gemini 会把它放进可滚动的小框，只读最外层会漏掉，调用方就会在没看到命令时放行。
-            text = clean(box.tree().filter { $0.role == "AXStaticText" }.map(\.value).joined(separator: " "))
+            let texts = box.tree().filter { $0.role == "AXStaticText" }.map(\.value)
+            text = clean(texts.joined(separator: " "))
+            // 命令紧跟在“命令”二字后面。前面的说明是 Gemini 自己写的，不能拿来判断要执行什么。
+            command = isLabel(box.label, "Run Command") ? texts.firstIndex { isLabel($0, "Command") }.flatMap { $0 + 1 < texts.count ? texts[$0 + 1] : nil } : nil
             // 文件夹、应用、网站和备份提醒的按钮文字各不相同，按授权范围从小到大找。
             func button(_ english: String...) -> AX? {
                 english.lazy.compactMap { l in buttons.first { isLabel($0.label, l) } }.first
@@ -669,7 +674,7 @@ final class Gemini {
         func track() -> Bool {
             if temporary || job != nil { return true }
             guard let id = currentChat, !o.new || !existing.contains(id), latest(q, page.rows).matched else { return false }
-            job = Job(question: q, chat: id, folders: o.grants, cleanup: o.cleanup, save: o.save)
+            job = Job(question: q, chat: id, folders: o.grants, remote: o.remote, cleanup: o.cleanup, save: o.save)
             job?.store()
             log("[chat: \(id)]")
             return true
@@ -677,7 +682,7 @@ final class Gemini {
         let answer: String
         do {
             answer = try waitForReply(q, timeout: o.timeout, agent: agent, repeatedRows: repeated ? p.rows.count : nil,
-                                      grant: o.always ? .always : o.allow ? .allow : nil, folders: o.grants, chat: { job?.chat }, matched: { _ = track() })
+                                      grant: o.always ? .always : o.allow ? .allow : nil, folders: o.grants, remote: o.remote, chat: { job?.chat }, matched: { _ = track() })
         } catch {
             // 临时对话没有 ID，事后无法清理，留着还会挡住下一次调用。
             if o.temporary && o.cleanup && latest(q, page.rows).matched { _ = try? stop(); try? leaveTemporary() }
@@ -725,7 +730,7 @@ final class Gemini {
         }
         do {
             let answer = try waitForReply(q, timeout: timeout, agent: page.agent, repeatedRows: nil,
-                                          grant: nil, folders: job.folders, chat: { job.chat }, matched: {})
+                                          grant: nil, folders: job.folders, remote: job.remote, chat: { job.chat }, matched: {})
             return Reply(question: q, answer: answer, temporary: false, chat: job.chat)
         } catch { job.settle(error); throw error }
     }
@@ -746,7 +751,11 @@ final class Gemini {
         }
         let label = button.label
         button.press()
-        try until("授权请求没有响应：\(request.title)", seconds: 8) { self.latest(q, self.page.rows).request?.title != request.title }
+        try until("授权请求没有响应：\(request.title)", seconds: 8) {
+            // 接连几条命令的标题都一样，还要比内容。
+            let next = self.latest(q, self.page.rows).request
+            return next?.title != request.title || next?.text != request.text
+        }
         log("[已选择 \(label)] \(request.title)")
     }
 
@@ -763,7 +772,7 @@ final class Gemini {
     }
 
     private func waitForReply(_ q: String, timeout: Double, agent: Bool, repeatedRows: Int?,
-                              grant: Decision?, folders: [String], chat: () -> String?, matched: () -> Void) throws -> String {
+                              grant: Decision?, folders: [String], remote: Remote?, chat: () -> String?, matched: () -> Void) throws -> String {
         func hint(_ s: String) -> String { chat().map { s.replacingOccurrences(of: "ID", with: $0) } ?? "请到 Gemini 查看，勿重复发送" }
         let start = now
         // 客户端偶尔会一直停在“正在回答”而没有内容。按无进展时长判断，不影响仍在推进的长任务。
@@ -811,18 +820,20 @@ final class Gemini {
             if turn.matched { bound = true; seen = now; matched() }
             if !turn.matched && now-seen > 12 { throw Failure("\(Self.locked ? "Mac 已锁屏" : "Gemini 切换到了别的对话")，任务可能仍在运行。\(hint("用 gsa --resume ID 继续等结果"))", code: chat() == nil ? 2 : 4) }
             if turn.signature != signature { signature = turn.signature; progress = now }
-            // 调用方指定的文件夹直接允许。其他请求可能是发消息、操作应用或联网，
+            // 调用方指定的文件夹和远程机器直接允许。其他请求可能是发消息、操作应用或联网，
             // 默认立刻交回调用方判断，而不是干等，也不擅自放行。
             if turn.matched, let request = turn.request {
                 attention = nil
                 // 没见过的选项不替调用方猜，列出来由它选。
-                guard request.allow != nil && (grant != nil || request.isAccess(to: folders)) else {
+                let covered = request.command.map { remote?.covers($0) ?? false } ?? false
+                guard request.allow != nil && (grant != nil || covered || request.isAccess(to: folders)) else {
                     let how = request.allow == nil ? "用 gsa --choose \"选项文字\" --resume ID 选择并继续"
                         : "用 gsa --allow --resume ID 允许并继续，或 gsa --deny --resume ID 拒绝并继续" +
                           (request.always == nil ? "" : "。这个请求可以用 --always 代替 --allow，以后不再询问")
                     throw Failure("Gemini 请求授权：\(request.title) \(request.text)\n选项：\(request.options)\n\(hint(how))", code: 3)
                 }
                 guard lock?.held != false else { try takeWindow(); continue }
+                if covered { do { try remote?.connect() } catch { throw Failure("\(error)\n\(hint("处理后用 gsa --resume ID 继续"))", code: 5) } }
                 try answer(request, grant ?? .allow, q)
                 progress = now
                 continue
