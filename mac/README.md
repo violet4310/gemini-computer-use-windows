@@ -76,6 +76,20 @@ gsa --new "用操作电脑功能打开计算器，点按钮算 4827 × 37，只�
 - 每个没有“始终允许”过的应用，以及保存等敏感操作，都会以退出码 3 请示，用 `--allow --resume ID` 逐个处理。请求内容会写明应用和动作。
 - 提问里写明“必须操作界面，不要心算或用脚本”，否则 Gemini 可能走捷径。
 
+### 让 Gemini 操作远程服务器
+
+Gemini 执行命令的沙箱读不到 `~/.ssh`，不能直接登录。先在 Mac 上登录好，让它借用这条连接：
+
+```bash
+dir=$(mktemp -d /tmp/gsa.XXXXXX)
+ssh -fNM -S "$dir/ssh" -o ControlPersist=15m 用户@主机 >/dev/null 2>&1
+gsa --new "看看服务器的磁盘占用，只读。命令格式：ssh -S $dir/ssh -o BatchMode=yes 用户@主机 '远程命令'"
+ssh -S "$dir/ssh" -O exit 用户@主机; rm -r "$dir"
+```
+
+- 没有选择把 `~/.ssh` 授权给 Gemini，因为那样它能读写私钥。借用连接时它碰不到私钥，断开后就不能再登录。
+- 连接开着时，Gemini 拥有该账号的全部权限。每条命令都会以退出码 3 请示，看清再用 `--allow --resume ID` 放行，不要预先加 `--allow`。命令的输出会发给 Gemini。
+
 ### 工作方式和取舍
 
 - **用辅助功能直接读写控件**，不用剪贴板和模拟键鼠，所以能在后台运行，不影响你打字。
@@ -94,7 +108,7 @@ gsa --new "用操作电脑功能打开计算器，点按钮算 4827 × 37，只�
 - 派任务、等回答、追问都在后台。只有删除对话、启动或重开窗口时，Gemini 会自己跳到前台，macOS 没有开关能禁止，gsa 会立刻切回你的应用：实测删除和重开窗口最多约 0.3 秒，删除时常常看不到；完全退出后启动可能稍长。这几秒里你自己点开 Gemini 也会被切回。
 - 想完全不弹：把 Gemini 窗口最小化，不要关掉，并且不用 `--cleanup`，对话攒着以后一起删。窗口关着时 gsa 必须重新打开它，会弹一下，然后自动收进 Dock。最小化时删除对话，或用 `--mode` 换成另一个模型，窗口会弹出 1～3 秒再收回。
 - 行内代码的反引号会丢失，代码块正常。
-- 按钮靠界面文字和控件 ID 识别。各种语言的文字直接读自 Gemini 安装包，100 种语言都核对过没有歧义，但只在英文界面实际操作过（Gemini 1.159.5，2026-12-23）。Gemini 大改版后可能需要更新 `Gemini.swift`。
+- 按钮靠界面文字和控件 ID 识别。各种语言的文字直接读自 Gemini 安装包，100 种语言都核对过没有歧义，但只在英文界面（部分授权框为中文）实际操作过（Gemini 1.159.5，2026-12-24）。Gemini 大改版后可能需要更新 `Gemini.swift`。
 
 ### 开发
 
@@ -172,6 +186,20 @@ gsa --new "Use computer use to open Calculator, click the buttons for 4827 × 37
 - Each app you have not set to "Always allow", and sensitive steps such as saving, return exit code 3. Handle them one by one with `--allow --resume ID`. The request names the app and the action.
 - Say in the task that Gemini must use the interface; otherwise it may take a shortcut.
 
+### Let Gemini work on a remote server
+
+Gemini runs commands in a sandbox that cannot read `~/.ssh`, so it cannot log in by itself. Log in on the Mac first and let it borrow that connection:
+
+```bash
+dir=$(mktemp -d /tmp/gsa.XXXXXX)
+ssh -fNM -S "$dir/ssh" -o ControlPersist=15m user@host >/dev/null 2>&1
+gsa --new "Check disk usage on my server, read-only. Command format: ssh -S $dir/ssh -o BatchMode=yes user@host 'remote command'"
+ssh -S "$dir/ssh" -O exit user@host; rm -r "$dir"
+```
+
+- Do not give Gemini `~/.ssh` instead: it could then read and change your private key. With a borrowed connection it never touches the key, and it cannot log in again once you disconnect.
+- While the connection is open, Gemini has all the rights of that account. Each command returns exit code 3; read it, then use `--allow --resume ID`. Do not add `--allow` up front. Command output is sent to Gemini.
+
 ### Limits
 
 - You can run several calls at once and the tasks run in parallel. Calls only take turns using the window to send prompts and read results. `--chat` and `--temporary` hold the window until they are answered. Two tasks cannot operate the same app at once; Gemini makes the second one wait.
@@ -182,7 +210,7 @@ gsa --new "Use computer use to open Calculator, click the buttons for 4827 × 37
 - You can look at other chats in Gemini while a task runs. `gsa` switches back to read the result. If you have an unsent draft, it leaves the window alone and returns exit code 4; use `--resume ID` later.
 - Temporary chats have no ID, so an interrupted one can't be recovered.
 - Backticks around inline code are lost. Code blocks are fine.
-- It finds controls by their text and IDs. Labels for every language are read from the installed Gemini app. All 100 languages were checked for ambiguity, but only the English UI was actually operated (Gemini 1.159.5, 2026-12-23). A redesign may need changes in `Gemini.swift`.
+- It finds controls by their text and IDs. Labels for every language are read from the installed Gemini app. All 100 languages were checked for ambiguity, but only the English UI, with some permission boxes in Chinese, was actually operated (Gemini 1.159.5, 2026-12-24). A redesign may need changes in `Gemini.swift`.
 
 ### Development
 

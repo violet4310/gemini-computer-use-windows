@@ -6,9 +6,11 @@ import Cocoa
 final class Labels {
     static let current: Labels = {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Gemini.bundle), let app = Bundle(url: url) else { return Labels([]) }
-        // Gemini 可以单独设置语言，没设置时这里会取到系统语言。
-        let wanted = CFPreferencesCopyAppValue("AppleLanguages" as CFString, Gemini.bundle as CFString) as? [String] ?? Locale.preferredLanguages
-        return Labels(app, Bundle.preferredLocalizations(from: app.localizations, forPreferences: wanted).first ?? "en")
+        // Gemini 单独设置了语言时，“运行命令”之类的授权框实测仍跟随系统语言，同一个窗口里会混用两种，所以两边都读。
+        let own = CFPreferencesCopyAppValue("AppleLanguages" as CFString, Gemini.bundle as CFString) as? [String] ?? []
+        return Labels(app, [own, Locale.preferredLanguages].compactMap {
+            $0.isEmpty ? nil : Bundle.preferredLocalizations(from: app.localizations, forPreferences: $0).first
+        })
     }()
 
     private let tables: [[String: String]]
@@ -17,9 +19,10 @@ final class Labels {
     /// 等待回答时每轮要比对上百个控件，查过的记下来。
     private var found: [[String]: Set<String>] = [:]
 
-    /// 只读当前语言和英文：全部 100 种要将近 3 秒，而且有些控件不跟随界面语言，仍是英文。
-    convenience init(_ app: Bundle, _ language: String) {
-        self.init(["en", language].compactMap { name in
+    /// 只读用得到的语言和英文：全部 100 种要将近 3 秒，而且有些控件不跟随界面语言，仍是英文。
+    /// 英文必须排第一，其他语言靠它的条目名对应。重复的语言结果相同，只是多读一次，所以去掉。
+    convenience init(_ app: Bundle, _ languages: [String]) {
+        self.init((["en"] + Set(languages).subtracting(["en"])).compactMap { name in
             app.url(forResource: "App", withExtension: "strings", subdirectory: nil, localization: name)
                 .flatMap { NSDictionary(contentsOf: $0) as? [String: Any] }?.compactMapValues { $0 as? String }
         })
