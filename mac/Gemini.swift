@@ -582,7 +582,8 @@ final class Gemini {
             // 系统会给插入的名称加上不可见的方向控制符，比较前去掉。
             func clean(_ s: String) -> String { s.filter { !"\u{2068}\u{2069}".contains($0) } }
             title = clean(box.label)
-            text = clean(nodes.filter { $0.role == "AXStaticText" }.map(\.value).joined(separator: " "))
+            // 命令较长时 Gemini 会把它放进可滚动的小框，只读最外层会漏掉，调用方就会在没看到命令时放行。
+            text = clean(box.tree().filter { $0.role == "AXStaticText" }.map(\.value).joined(separator: " "))
             // 文件夹、应用、网站和备份提醒的按钮文字各不相同，按授权范围从小到大找。
             func button(_ english: String...) -> AX? {
                 english.lazy.compactMap { l in buttons.first { isLabel($0.label, l) } }.first
