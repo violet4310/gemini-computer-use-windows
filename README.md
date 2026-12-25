@@ -203,7 +203,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_autostart.ps1
 - **管理员确认（UAC）和锁屏**：这类窗口在 Windows 的安全桌面上，程序看不到也点不了，只能你自己点"是"或"否"。窗口开着时，Gemini 每次调用工具都会收到提示，让它请你去处理。
 - **不许操作 Gemini 自己的窗口**（防止它替自己点"允许"），也不许点登录批准框。
 - **不输入密码**：焦点在密码框时拒绝输入。输入过程中窗口焦点一变就立即停止。
-- **截图范围**：`look` 默认只截当前窗口，截图会进入你的 Gemini 对话记录；10 分钟最多 30 张。
+- **截图范围**：`look` 默认只截当前窗口；画面较大时，会多附几张局部放大图，让 Gemini 看清小字。截图会进入你的 Gemini 对话记录；10 分钟最多 30 张。
 - 所有操作记录在 `state\actions.log`。`state\`、`ngrok-domain.txt`、`tools\` 都在 `.gitignore` 里，不要把它们提交或分享出去。
 - 你的隧道地址就是这台电脑的入口，不要公开它。
 
@@ -433,7 +433,7 @@ This server controls your computer. Treat it that way.
 - **Admin prompts (UAC) and the lock screen** sit on Windows' secure desktop, which no program can see or click: only you can answer Yes or No. While one is open, every tool result tells Gemini to ask you to answer it.
 - **Gemini's own window is off limits**, so the model cannot approve its own tool calls. The sign-in approval box is off limits too.
 - **No passwords**: typing into a password field is refused, and typing stops at once if the focused window changes.
-- **Screenshot scope**: `look` captures the current window unless the model asks for the whole screen. Screenshots end up in your Gemini chat history. The limit is 30 every 10 minutes.
+- **Screenshot scope**: `look` captures the current window unless the model asks for the whole screen. Large pictures come with enlarged parts, so that Gemini can read small text. Screenshots end up in your Gemini chat history. The limit is 30 every 10 minutes.
 - **Logs and private files**: every action is logged in `state\actions.log`. `state\`, `ngrok-domain.txt` and `tools\` are git-ignored; never commit or share them.
 - **Keep your tunnel address private**: it is the way into this PC.
 

@@ -29,6 +29,7 @@ import threading
 import time
 from concurrent.futures import TimeoutError as FutureTimeout
 from collections import deque
+from dataclasses import replace
 
 from _ctypes import COMError
 
@@ -526,7 +527,8 @@ class ScreenPoster:
         if picture is None:
             return self._tell_why(g.hwnd, "this window cannot be pictured while other windows cover it",
                                   "这个窗口被别的窗口挡住，截不了图")
-        img = annotate(picture, snap, region[:2])
+        marked, hidden = in_sight(snap, self.d.work_window() or winapi.top_level(winapi.foreground())) if self._whole else (snap, 0)
+        imgs = [annotate(picture, marked, region[:2]), *enlarged(picture, marked, region[:2])]
         title = snap.window.title if snap.window is not None else "the whole screen"
         what = "整个屏幕" if self._whole or snap.window is None else "窗口“%s”" % title[:40]
 
@@ -535,40 +537,50 @@ class ScreenPoster:
             "边上的红色刻度是屏幕像素坐标，可用 click(x=..., y=...)。请看图继续任务。"
             % (time.strftime("%H:%M:%S"), what, region[0], region[1], region[2] - region[0], region[3] - region[1])
         )
-        problem = self._send_picture(g.hwnd, img, msg)
+        if hidden:
+            msg += "当前窗口有 %d 个控件被别的窗口挡住，图上没有标；要看这个窗口本身，用 look，不要截整个屏幕。" % hidden
+        problem = self._send_pictures(g.hwnd, imgs, msg)
         if problem in (MOVED, "input-busy"):
             return problem  # try again
         if problem:
             return self._tell_why(g.hwnd, problem, "图片没能贴进对话")
         return "posted a screenshot of %s (%d labelled items)" % ("the whole screen" if self._whole else '"%s"' % title, len(snap.items))
 
-    def _send_picture(self, hwnd, img, msg: str) -> str:
-        """Paste the picture into Gemini's box, add the text and send it, all in the background.
-        Returns what went wrong, or ""."""
+    def _send_pictures(self, hwnd, imgs: list, msg: str) -> str:
+        """Paste the picture and its enlarged parts into Gemini's box, add the text and send it, all in
+        the background. Returns what went wrong, or ""."""
         def buttons():
-            return [(e.CachedName or "").strip() for e in self._elements(hwnd, UIA_BUTTON)]
+            return len(self._elements(hwnd, UIA_BUTTON))
 
-        def arrived():  # the picture shows up above the box with buttons of its own
-            return len(buttons()) > len(before)
-
-        before, box = buttons(), self._input_box(hwnd)
-        if box is None:
+        if self._input_box(hwnd) is None:
             return "could not find Gemini's input box"
-        picture = _dib(img)
-        click_in(hwnd, box)
-        with clipboard.borrowed([(clipboard.PICTURE, picture)]):
-            background.post_combo(hwnd, [0x11, 0x56])  # Ctrl+V
-            there = self._wait(arrived, 6)
+        sent = 0
+        for img in imgs:
+            picture, before = _dib(img), buttons()
+            box = self._input_box(hwnd)
+            if box is None:
+                break
+            click_in(hwnd, box)
+            with clipboard.borrowed([(clipboard.PICTURE, picture)]):
+                background.post_combo(hwnd, [0x11, 0x56])  # Ctrl+V
+                there = self._wait(lambda: buttons() > before, 6)  # it shows up above the box with buttons of its own
+                if not there and not sent:
+                    self.log("LOOK: Gemini did not take the picture in the background; trying it in front")
+                    self._paste_in_front(hwnd)
+                    there = self._wait(lambda: buttons() > before, 8)
+                mine = clipboard.still_borrowed()
+            if not mine:  # the person copied something at that very moment: was that pasted instead?
+                self._clear_box(hwnd)
+                return "input-busy"
             if not there:
-                self.log("LOOK: Gemini did not take the picture in the background; trying it in front")
-                self._paste_in_front(hwnd)
-                there = self._wait(arrived, 8)
-            mine = clipboard.still_borrowed()
-        if not there:
+                break
+            sent += 1
+        if not sent:
             return "Gemini did not take the picture"
-        if not mine:  # the person copied something at that very moment: was that pasted instead?
-            self._clear_box(hwnd)
-            return "input-busy"
+        if sent < len(imgs):
+            self.log("LOOK: only %d of %d pictures arrived" % (sent, len(imgs)))
+        if sent > 1:
+            msg += "第 1 张是完整画面，后面 %d 张是同一画面的局部放大（从左到右，从上到下），用来看清小字；坐标都按红色刻度读。" % (sent - 1)
         return self._send(hwnd, msg)
 
     def _tell_why(self, hwnd, problem: str, why: str) -> str:
@@ -626,7 +638,7 @@ class ScreenPoster:
 
     def _clear_box(self, hwnd) -> None:
         """Take everything out of Gemini's input box again."""
-        for _ in range(5):
+        for _ in range(10):
             b = next((e for e in self._elements(hwnd, UIA_BUTTON) if (e.CachedName or "").strip() == REMOVE), None)
             if b is None:
                 break
@@ -710,6 +722,39 @@ def annotate(img: Image.Image, snap, origin: tuple[int, int]) -> Image.Image:
         tw = d.textlength(label, font=tag)
         d.rectangle([l, t, l + tw + 4, t + 14], fill=(255, 215, 0))
         d.text((l + 2, t), label, fill=(0, 0, 0), font=tag)
+    return out
+
+
+def in_sight(snap, hwnd: int):
+    """The snapshot for a picture of the whole screen: without the controls of this window that lie
+    under another program's window. Also how many those are."""
+    pid, own = winapi.window_pid(hwnd), {hwnd, *winapi.popups(hwnd)}
+
+    def seen(i) -> bool:
+        h = winapi.top_level(winapi.window_at(*i.center))
+        return h in own or winapi.window_pid(h) == pid
+
+    items = [i for i in snap.items if i.kind != "ui" or seen(i)]
+    return replace(snap, items=items), len(snap.items) - len(items)
+
+
+def enlarged(img: Image.Image, snap, origin: tuple[int, int]) -> list[Image.Image]:
+    """Parts of a large picture, enlarged and with rulers of their own. Gemini shrinks what it gets: with
+    the whole screen alone it misread 13 of 60 small words, with the two halves as well none."""
+    (w, h), (ox, oy), edge = img.size, origin, 40
+    across, down = min(3, -(-w // 1000)), min(2, -(-h // 1200))
+    if across * down == 1:
+        return []
+    out = []
+    for y in range(down):
+        for x in range(across):
+            l, t = max(0, w * x // across - edge), max(0, h * y // down - edge)
+            r, b = min(w, w * (x + 1) // across + edge), min(h, h * (y + 1) // down + edge)
+            items = [replace(i, rect=(max(i.rect[0], ox + l), max(i.rect[1], oy + t), min(i.rect[2], ox + r), min(i.rect[3], oy + b)))
+                     for i in snap.items if l <= i.center[0] - ox < r and t <= i.center[1] - oy < b]
+            part = annotate(img.crop((l, t, r, b)), replace(snap, items=items), (ox + l, oy + t))
+            scale = min(1.5, 2000 / max(part.size))
+            out.append(part.resize((int(part.width * scale), int(part.height * scale)), Image.LANCZOS))
     return out
 
 
