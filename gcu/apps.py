@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 
@@ -31,7 +32,12 @@ def start_apps() -> list[dict]:
     return apps
 
 
+def _words(s: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+|[^\W\da-z_]+", s))  # "wps文字" is two words
+
+
 def _score(query: str, name: str) -> int:
+    """How well a program's name fits: 60 or more is good enough to start it, less is a hint."""
     q, n = query.lower().strip(), name.lower().strip()
     if q == n:
         return 100
@@ -39,11 +45,12 @@ def _score(query: str, name: str) -> int:
         return 80
     if q in n:
         return 60
-    qw = set(re.findall(r"\w+", q))
-    nw = set(re.findall(r"\w+", n))
+    qw, nw = _words(q), _words(n)
+    if nw and nw <= qw and qw - nw <= {"microsoft", "google", "adobe", "windows"}:
+        return 70  # "Microsoft Excel" for "Excel"
     if qw and qw <= nw:
         return 50
-    return 0
+    return 20 if qw & nw else 0
 
 
 def find(query: str, limit: int = 8) -> list[dict]:
@@ -53,22 +60,28 @@ def find(query: str, limit: int = 8) -> list[dict]:
     return [a for _, a in scored[:limit]]
 
 
-def _startfile(target: str) -> None:
+def _startfile(target: str, show: int = 1) -> None:
     """os.startfile on its own single-threaded COM thread.
 
     ShellExecute can hang when called from a multithreaded COM thread,
-    which is what the desktop worker uses for UI Automation.
+    which is what the desktop worker uses for UI Automation. The program starts in the user's
+    folder, not in this one's.
     """
+    import ctypes
     import threading
 
     import comtypes
 
     err: list[BaseException] = []
+    folder = os.path.dirname(target) if os.path.isfile(target) else ""
+    # Whether Ctrl+C is ignored is passed on to every program started from here, and to what
+    # is run in a terminal.
+    ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
 
     def run():
         comtypes.CoInitializeEx(comtypes.COINIT_APARTMENTTHREADED)
         try:
-            os.startfile(target)
+            os.startfile(target, cwd=folder or os.path.expanduser("~"), show_cmd=show)
         except BaseException as ex:  # noqa: BLE001
             err.append(ex)
         finally:
@@ -83,22 +96,63 @@ def _startfile(target: str) -> None:
         raise err[0]
 
 
-def launch(name: str) -> str:
-    """Start a program. Returns a short description of what was started."""
+def _default_browser() -> str:
+    """The program that opens web addresses ("" if unknown)."""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice") as k:
+            prog = winreg.QueryValueEx(k, "ProgId")[0]
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, prog + r"\shell\open\command") as k:
+            command = winreg.QueryValueEx(k, "")[0]
+        exe = re.match(r'"([^"]+)"|(\S+)', command)
+        exe = exe.group(1) or exe.group(2)
+        return exe if os.path.exists(exe) else ""
+    except (OSError, AttributeError):
+        return ""
+
+
+def _new_browser_window(url: str) -> bool:
+    """Open an address in a browser window of its own: the plain way puts a new tab into the
+    window the person is reading in."""
+    exe = _default_browser()
+    known = {"chrome.exe": "--new-window", "msedge.exe": "--new-window", "brave.exe": "--new-window",
+             "vivaldi.exe": "--new-window", "firefox.exe": "-new-window"}
+    switch = known.get(os.path.basename(exe).lower())
+    if not switch:
+        return False
+    info = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=7)
+    subprocess.Popen([exe, switch, url], startupinfo=info, creationflags=0x00000008 | 0x00000200)  # detached, own group
+    return True
+
+
+def launch(name: str, quiet: bool = False) -> str:
+    """Start a program. Returns a short description of what was started. With quiet it starts
+    minimized, if it is a program that allows that."""
+    show = 7 if quiet else 1  # SW_SHOWMINNOACTIVE, SW_SHOWNORMAL
     name = name.strip().strip('"')
     if re.match(r"^(https?|mailto|ms-settings):", name, re.I):
-        _startfile(name)
+        if not (quiet and name.lower().startswith("http") and _new_browser_window(name)):
+            _startfile(name, show)
         return "opened %s" % name
     if os.path.exists(name):
-        _startfile(name)
+        _startfile(name, show)
         return "opened %s" % name
     matches = find(name)
-    if matches and _score(name, matches[0]["Name"]) >= 60:
+    fits = _score(name, matches[0]["Name"]) if matches else 0
+    if 60 <= fits < 80 and (shutil.which(name) or "").lower().endswith(".exe"):
+        fits = 0  # "cmd" is that program, not the Start menu's "Git CMD"
+    if fits >= 60:
         app = matches[0]
-        subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + app["AppID"]], creationflags=0x08000000)
+        target = "shell:AppsFolder\\" + app["AppID"]
+        if quiet:
+            _startfile(target, show)
+        else:
+            subprocess.Popen(["explorer.exe", target], creationflags=0x08000000)
         return "started Start-menu app \"%s\"" % app["Name"]
     try:
-        _startfile(name)  # programs on PATH / App Paths, e.g. notepad, calc, mspaint
+        _startfile(name, show)  # programs on PATH / App Paths, e.g. notepad, calc, mspaint
         return "started %s" % name
     except OSError:
         pass

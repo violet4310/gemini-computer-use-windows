@@ -80,6 +80,14 @@ Rules:
   hard to undo.
 - If a tool says control is PAUSED, stop and tell the person.
 - Prefer keyboard shortcuts and open_app over long chains of clicks.
+- While the person uses the computer you work in the background: your window may
+  be covered or minimized, and nothing of what you do shows on their screen. The
+  results say so; go on as usual. Only dragging files or cards to another place and
+  the keys of a few programs borrow the person's focus for a moment, so prefer
+  clicking items by number, type_text with a target, and open_app for a web address.
+- To set a slider, type_text the number with the slider as the target.
+- For a menu or a hint that only shows while the mouse rests on something, use
+  do_steps with the step "hover [12]".
 - Each tool call is a slow round trip. When you can already tell the next few
   actions (several buttons, a form, a menu path, the same button many times),
   send them together with do_steps instead of one call each.
@@ -118,10 +126,10 @@ def build() -> MCPServer:
         async def approve_wait(request):
             return await provider.wait_page(request)
 
-    def noted(text: str) -> str:
+    def noted(text: str, *more: str) -> str:
         """Put pending notes (an undelivered screenshot, a Windows security prompt) in
         front of a tool result."""
-        notes = [n for n in (poster.take_notice(), secure_note()) if n]
+        notes = [n for n in (*more, poster.take_notice(), secure_note()) if n]
         return "\n\n".join(notes + [text])
 
     def secure_note() -> str:
@@ -136,7 +144,8 @@ def build() -> MCPServer:
                 "No), then continue. Do not retry the action that opened it.")
 
     async def run(name: str, args: dict, action, observe_after: bool, wait: float):
-        return noted(await _run(name, args, action, observe_after, wait))
+        reminder = poster.went_on()
+        return noted(await _run(name, args, action, observe_after, wait), reminder)
 
     async def look_after(wait: float) -> str:
         try:
@@ -147,9 +156,9 @@ def build() -> MCPServer:
 
     async def _run(name: str, args: dict, action, observe_after: bool, wait: float):
         log("CALL %s %s" % (name, json.dumps(args, ensure_ascii=False)))
-        t0 = time.time()
+        t0, seen = time.time(), desktop.shown
         try:
-            msg = await desktop.call(action, limit=300 if name == "do_steps" else 90) if action else ""
+            msg = await desktop.call(desktop.after_seeing, seen, action, limit=300 if name == "do_steps" else 90) if action else ""
         except ActionError as ex:
             log("  refused: %s" % ex)
             text = "NOT DONE: %s" % ex
@@ -174,14 +183,14 @@ def build() -> MCPServer:
     ) -> str:
         """Describe the screen as text: open windows, then the controls and text of the active window, each numbered [n] with its centre @(x,y). Call this first, and whenever you are unsure what is on screen."""
         log("CALL observe %s" % json.dumps({"window": window, "whole_screen": whole_screen}, ensure_ascii=False))
-        t0 = time.time()
+        t0, reminder = time.time(), poster.went_on()
         try:
             desktop.guard()
             text = await desktop.call(
                 desktop.observe_text, window, "screen" if whole_screen else "window", max(10, min(max_items, 400)), wait_seconds
             )
             log("  ok (%.1fs): observed" % (time.time() - t0))
-            return noted(text)
+            return noted(text, reminder)
         except ActionError as ex:
             log("  refused: %s" % ex)
             return "NOT DONE: %s" % ex

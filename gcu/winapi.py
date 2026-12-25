@@ -83,7 +83,9 @@ def _send(inputs: list[INPUT]) -> None:
     if not inputs:
         return
     arr = (INPUT * len(inputs))(*inputs)
+    watch_person()
     sent = user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+    _own_input()
     if sent != len(inputs):
         raise OSError(
             "Windows blocked the simulated input (SendInput sent %d of %d). "
@@ -148,7 +150,10 @@ def secure_desktop() -> bool:
 # ---------------------------------------------------------------- mouse
 
 def move(x: int, y: int) -> None:
-    if not user32.SetCursorPos(int(x), int(y)):
+    watch_person()
+    moved = user32.SetCursorPos(int(x), int(y))
+    _own_input()
+    if not moved:
         raise OSError("Could not move the mouse to (%d, %d)" % (x, y))
 
 
@@ -175,11 +180,14 @@ def drag(x1: int, y1: int, x2: int, y2: int, button: str = "left") -> None:
     time.sleep(0.08)
     _send([_mouse(down)])
     time.sleep(0.08)
-    steps = 12
+    steps = 16
     for i in range(1, steps + 1):
         move(round(x1 + (x2 - x1) * i / steps), round(y1 + (y2 - y1) * i / steps))
-        time.sleep(0.02)
-    time.sleep(0.08)
+        time.sleep(0.015)
+    for i in range(6):  # what is dropped into needs a moment to notice it, and the mouse moving
+        move(x2 - i % 2, y2)
+        time.sleep(0.05)
+    move(x2, y2)
     _send([_mouse(up)])
 
 
@@ -284,44 +292,13 @@ def type_unicode(text: str) -> None:
 
 
 def paste_text(text: str) -> None:
-    """Put text on the clipboard and press Ctrl+V, then restore the old clipboard text."""
-    import win32clipboard as cb
+    """Paste text with Ctrl+V. The person's clipboard is put back afterwards."""
+    from . import clipboard
 
-    old = None
-    try:
-        cb.OpenClipboard()
-        try:
-            if cb.IsClipboardFormatAvailable(13):
-                old = cb.GetClipboardData(13)
-        finally:
-            cb.CloseClipboard()
-    except Exception:
-        old = None
-    _set_clip(text)
-    time.sleep(0.05)
-    press_combo("ctrl+v")
-    time.sleep(0.25)
-    if old is not None:
-        try:
-            _set_clip(old)
-        except Exception:
-            pass
-
-
-def _set_clip(text: str) -> None:
-    import win32clipboard as cb
-
-    for _ in range(10):
-        try:
-            cb.OpenClipboard()
-            break
-        except Exception:
-            time.sleep(0.05)
-    try:
-        cb.EmptyClipboard()
-        cb.SetClipboardData(13, text)
-    finally:
-        cb.CloseClipboard()
+    with clipboard.borrowed([(clipboard.TEXT, clipboard.lines(text))]):
+        time.sleep(0.05)
+        press_combo("ctrl+v")
+        time.sleep(0.25)
 
 
 # ---------------------------------------------------------------- windows
@@ -341,6 +318,9 @@ def _title(hwnd) -> str:
     return buf.value
 
 
+WPF = "HwndWrapper["  # the class of all windows of WPF programs begins like this
+
+
 def _class(hwnd) -> str:
     buf = ctypes.create_unicode_buffer(256)
     user32.GetClassNameW(hwnd, buf, 256)
@@ -353,12 +333,7 @@ def window_pid(hwnd) -> int:
     return pid.value
 
 
-_exe_cache: dict[int, str] = {}
-
-
 def process_name(pid: int) -> str:
-    if pid in _exe_cache:
-        return _exe_cache[pid]
     name = ""
     h = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if h:
@@ -369,8 +344,84 @@ def process_name(pid: int) -> str:
                 name = os.path.basename(buf.value)
         finally:
             kernel32.CloseHandle(h)
-    _exe_cache[pid] = name
     return name
+
+
+def process_started(pid: int) -> float:
+    """When a process was started (seconds since 1970; 0 if unknown)."""
+    h = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return 0.0
+    try:
+        t = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel32.GetProcessTimes(h, *(ctypes.byref(x) for x in t)):
+            return 0.0
+        return ((t[0].dwHighDateTime << 32) + t[0].dwLowDateTime) / 1e7 - 11644473600
+    finally:
+        kernel32.CloseHandle(h)
+
+
+ADMIN = 0x3000  # the integrity level of programs that run as administrator (others: 0x2000 or less)
+_advapi32 = ctypes.WinDLL("advapi32")
+_advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+_advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                          ctypes.POINTER(wintypes.DWORD)]
+_advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+_advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+_advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wintypes.DWORD)
+_advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+
+
+def _level(pid: int) -> int:
+    """The integrity level of a process, or 0 if it cannot be read."""
+    h = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    token, size = wintypes.HANDLE(), wintypes.DWORD()
+    try:
+        if not h or not _advapi32.OpenProcessToken(h, 8, ctypes.byref(token)):  # TOKEN_QUERY
+            return 0
+        buf = ctypes.create_string_buffer(256)
+        if not _advapi32.GetTokenInformation(token, 25, buf, 256, ctypes.byref(size)):  # TokenIntegrityLevel
+            return 0
+        sid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]
+        return _advapi32.GetSidSubAuthority(sid, _advapi32.GetSidSubAuthorityCount(sid)[0] - 1)[0]
+    finally:
+        for x in (token, h):
+            if x:
+                kernel32.CloseHandle(x)
+
+
+def is_admins(hwnd) -> bool:
+    """Does this window belong to a program that runs as administrator, and this program does not?
+    Then Windows drops every click and key for it without a word, and does not show its controls."""
+    return _level(window_pid(hwnd)) >= ADMIN > _level(kernel32.GetCurrentProcessId())
+
+
+def command_line(pid: int) -> str:
+    """The command line a process was started with ("" if it cannot be read)."""
+    h = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        size = wintypes.ULONG(0)
+        query = ctypes.windll.ntdll.NtQueryInformationProcess
+        query.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
+        query(h, 60, None, 0, ctypes.byref(size))  # 60 = ProcessCommandLineInformation
+        buf = ctypes.create_string_buffer(size.value or 2)
+        if not size.value or query(h, 60, buf, size.value, ctypes.byref(size)):
+            return ""
+        length = ctypes.c_ushort.from_buffer(buf, 0).value  # a UNICODE_STRING, its text right behind it
+        start = ctypes.sizeof(ctypes.c_void_p) * 2
+        return buf.raw[start:start + length].decode("utf-16-le", "replace")
+    finally:
+        kernel32.CloseHandle(h)
+
+
+def show_behind(hwnd) -> None:
+    """Open a minimized window without focus, behind all others."""
+    flags = 0x0001 | 0x0002 | 0x0010  # NOSIZE, NOMOVE, NOACTIVATE
+    user32.SetWindowPos(wintypes.HWND(hwnd), wintypes.HWND(1), 0, 0, 0, 0, flags)
+    user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+    user32.SetWindowPos(wintypes.HWND(hwnd), wintypes.HWND(1), 0, 0, 0, 0, flags)
 
 
 def window_rect(hwnd) -> tuple[int, int, int, int]:
@@ -379,6 +430,14 @@ def window_rect(hwnd) -> tuple[int, int, int, int]:
     if dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r)) != 0:
         user32.GetWindowRect(hwnd, ctypes.byref(r))
     return r.left, r.top, r.right, r.bottom
+
+
+def in_client_area(hwnd, x: int, y: int) -> bool:
+    """Is this screen point inside the window's content, not on its title bar, frame or scroll bar?"""
+    r, p = wintypes.RECT(), wintypes.POINT(x, y)
+    user32.GetClientRect(wintypes.HWND(hwnd), ctypes.byref(r))
+    user32.ScreenToClient(wintypes.HWND(hwnd), ctypes.byref(p))
+    return 0 <= p.x < r.right and 0 <= p.y < r.bottom
 
 
 def _cloaked(hwnd) -> bool:
@@ -426,6 +485,20 @@ def list_windows() -> list[WindowInfo]:
     return out
 
 
+def all_windows(exe: str, cls: str) -> list[int]:
+    """The windows of a program of one class, also those that it has not shown yet."""
+    out: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _):
+        if _class(hwnd) == cls and process_name(window_pid(hwnd)).lower() == exe:
+            out.append(hwnd)
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return out
+
+
 def foreground() -> int:
     return user32.GetForegroundWindow() or 0
 
@@ -438,17 +511,312 @@ class LASTINPUTINFO(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
 
 
-def idle_seconds() -> float:
-    """Seconds since the last keyboard or mouse input (real or sent by a program)."""
+_own_tick: int | None = None  # when this program last sent input
+_person_tick: int | None = None  # when the person last did
+
+
+def _input_tick() -> int:
     info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
-    if not user32.GetLastInputInfo(ctypes.byref(info)):
-        return 0.0
-    return ((kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
+    return info.dwTime if user32.GetLastInputInfo(ctypes.byref(info)) else 0
+
+
+def _own_input() -> None:
+    global _own_tick
+    _own_tick = kernel32.GetTickCount() & 0xFFFFFFFF
+
+
+def watch_person() -> None:
+    """Notice input that did not come from this program. Called before every input it sends."""
+    global _person_tick
+    t = _input_tick()
+    if _own_tick is None or 100 < ((t - _own_tick) & 0xFFFFFFFF) < 0x80000000:
+        _person_tick = t
+
+
+def person_input() -> int:
+    """When the person last used the mouse or the keyboard (a number that changes then)."""
+    watch_person()
+    return _person_tick or 0
+
+
+def person_idle() -> float:
+    """Seconds since the person at the computer last used the mouse or the keyboard."""
+    watch_person()
+    if _person_tick is None:
+        return float("inf")
+    return ((kernel32.GetTickCount() - _person_tick) & 0xFFFFFFFF) / 1000.0
+
+
+def watching() -> bool:
+    """Is somebody probably at the computer without touching it: does a program keep the display
+    on (a video, a meeting) or fill the whole screen (a game, a presentation)?"""
+    asked, state = wintypes.ULONG(), ctypes.c_int()
+    if ctypes.windll.powrprof.CallNtPowerInformation(16, None, 0, ctypes.byref(asked), 4) == 0 and asked.value & 2:
+        return True  # SystemExecutionState, ES_DISPLAY_REQUIRED
+    return ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0 and state.value in (2, 3, 4)
+
+
+def visible_points(hwnd) -> list[tuple[int, int]]:
+    """Points of a window that no other window hides (from a grid of 13 x 13)."""
+    l, t, r, b = window_rect(hwnd)
+    vx, vy, vw, vh = virtual_screen()
+    l, t, r, b = max(l, vx), max(t, vy), min(r, vx + vw), min(b, vy + vh)
+    pts = [(l + 2 + (r - l - 5) * i // 12, t + 2 + (b - t - 5) * j // 12) for i in range(13) for j in range(13)]
+    return [(x, y) for x, y in pts if window_at(x, y) == hwnd]
+
+
+def fully_covered(hwnd) -> bool:
+    return not visible_points(hwnd)
+
+
+def covering(hwnd, x: int, y: int) -> int:
+    """The window of another program that lies above a window at this point, 0 if none does."""
+    top = window_at(x, y)
+    other = top and top != hwnd and window_pid(top) != window_pid(hwnd) and top not in popups(hwnd)
+    return top if other else 0
+
+
+def raise_quietly(hwnd) -> None:
+    """Bring a window above the others without giving it the focus."""
+    flags = 0x0001 | 0x0002 | 0x0010  # NOSIZE, NOMOVE, NOACTIVATE
+    for after in (-1, -2):  # topmost, then not topmost any more: ends up above the rest
+        user32.SetWindowPos(wintypes.HWND(hwnd), wintypes.HWND(after), 0, 0, 0, 0, flags)
+    nudge(hwnd)
+
+
+def nudge(hwnd) -> None:
+    """Make a browser check whether its window is still covered. It does so after certain
+    window events, and a change of the order of the windows is none of them: without this it
+    would go on believing that nobody sees it, and draw nothing. So it is told that somebody
+    has just finished moving the window."""
+    user32.NotifyWinEvent(0x000B, wintypes.HWND(hwnd), 0, 0)  # EVENT_SYSTEM_MOVESIZEEND, OBJID_WINDOW
+
+
+def windows_in_order(pid: int) -> list[int]:
+    """All visible top-level windows of a program (0: of all), also untitled ones (menus,
+    popups), front to back."""
+    out: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and (not pid or window_pid(hwnd) == pid):
+            out.append(hwnd)
+        return True
+
+    user32.EnumWindows(cb, 0)
+    return out
+
+
+def process_windows(pid: int) -> set[int]:
+    return set(windows_in_order(pid))
+
+
+def magnified(hwnd) -> float:
+    """How much Windows enlarges the picture of a program that does not know about high
+    resolution (1.0 = not at all)."""
+    try:
+        context = user32.GetWindowDpiAwarenessContext
+        context.argtypes, context.restype = (wintypes.HWND,), ctypes.c_void_p
+        awareness = user32.GetAwarenessFromDpiAwarenessContext
+        awareness.argtypes = (ctypes.c_void_p,)
+        if awareness(context(hwnd)) >= 2:  # it draws for each screen itself
+            return 1.0
+        monitor = user32.MonitorFromWindow
+        monitor.argtypes, monitor.restype = (wintypes.HWND, wintypes.DWORD), wintypes.HANDLE
+        x, y = wintypes.UINT(), wintypes.UINT()
+        ctypes.windll.shcore.GetDpiForMonitor(wintypes.HANDLE(monitor(hwnd, 2)), 0, ctypes.byref(x), ctypes.byref(y))
+        own = user32.GetDpiForWindow(wintypes.HWND(hwnd))
+        return x.value / own if x.value and own else 1.0
+    except (OSError, AttributeError):
+        return 1.0
+
+
+def own_transparency(hwnd) -> bool:
+    """Does this window have see-through parts that it draws itself (rounded corners, a shadow)?"""
+    if not user32.GetWindowLongW(hwnd, -20) & 0x80000:  # WS_EX_LAYERED
+        return False
+    key, alpha, flags = wintypes.DWORD(), wintypes.BYTE(), wintypes.DWORD()
+    return not user32.GetLayeredWindowAttributes(wintypes.HWND(hwnd), ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags))
+
+
+def is_frame(hwnd) -> bool:
+    """Is this only the drawn shadow around another window (WPS Office has such windows)?"""
+    owner = user32.GetWindow(hwnd, 4)  # GW_OWNER
+    if not owner or not user32.GetWindowLongW(hwnd, -20) & 0x80000 or user32.IsIconic(owner):  # WS_EX_LAYERED
+        return False
+    l, t, r, b = window_rect(hwnd)
+    ol, ot, or_, ob = window_rect(owner)
+    return l < ol and t < ot and r > or_ and b > ob
+
+
+def owner(hwnd) -> int:
+    """The window that a menu or a dialog belongs to, 0 if none. An owner that sits inside a
+    window of another program stands for that window."""
+    o = user32.GetWindow(hwnd, 4) or 0  # GW_OWNER
+    return top_level(o) if o else 0
+
+
+def programs(hwnd) -> set[int]:
+    """The programs that draw a window."""
+    return {window_pid(hwnd)} | {window_pid(h) for h in children(hwnd)}
+
+
+def _threads_inside(hwnd) -> set[int]:
+    """The threads of other programs that draw a part of this window. (WPS Office shows each
+    document as a window of another program inside its own.)"""
+    pid = window_pid(hwnd)
+    return {user32.GetWindowThreadProcessId(h, None) for h in children(hwnd) if window_pid(h) != pid}
+
+
+def attached(hwnd) -> list[int]:
+    """The menus, drop-down lists and the like that a window has open, with the shadows around
+    them, front to back."""
+    thread, inside, out = user32.GetWindowThreadProcessId(hwnd, None), _threads_inside(hwnd), []
+    theirs = top_level(foreground())
+    if inside and theirs != hwnd:
+        inside -= _threads_inside(theirs)  # the menu may be the person's, who has a document open as well
+    for h in windows_in_order(0):
+        t = user32.GetWindowThreadProcessId(h, None)
+        if h == hwnd or t not in inside and window_pid(h) != window_pid(hwnd):
+            continue
+        if user32.GetWindowLongW(h, -16) & 0x00C00000 == 0x00C00000:  # WS_CAPTION: a window or a dialog
+            continue
+        root, n = h, 0
+        while root != hwnd and n < 8 and owner(root):
+            root, n = owner(root), n + 1
+        # Classic menus, those of WinForms and those of a document in WPS Office have no owner.
+        if root == hwnd or not _title(root) and (root == h and t == thread or t in inside):
+            out.append(h)
+    return out
+
+
+def popups(hwnd) -> list[int]:
+    """The menus, drop-down lists and the like that a window has open, front to back."""
+    out = []
+    for h in attached(hwnd):
+        l, t, r, b = window_rect(h)
+        if r - l >= 8 and b - t >= 8 and not is_frame(h):
+            out.append(h)
+    return out
+
+
+def children(hwnd) -> list[int]:
+    """All visible child windows, of every level."""
+    out: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(h, _):
+        if user32.IsWindowVisible(h):
+            out.append(h)
+        return True
+
+    user32.EnumChildWindows(wintypes.HWND(hwnd), cb, 0)
+    return out
+
+
+def active_in(hwnd) -> int:
+    """The window that is the active one of this window's thread, also while another program is in front."""
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    thread = user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), None)
+    return (info.hwndActive or 0) if thread and user32.GetGUIThreadInfo(thread, ctypes.byref(info)) else 0
+
+
+def tell_active(hwnd, active: bool = True) -> None:
+    """Tell a window that it is the active one, or that it is not. For Windows, and for all other windows, nothing changes."""
+    user32.SendMessageTimeoutW(wintypes.HWND(hwnd), 0x0006, wintypes.WPARAM(active), wintypes.LPARAM(0), 2, 1000,  # WM_ACTIVATE
+                               ctypes.byref(ctypes.c_size_t()))
+
+
+def web_views(hwnd) -> list[int]:
+    """The windows that take the input for web pages: a browser's own window or, in a program with a
+    page in its window (WebView2 or CEF: the new Outlook, Teams), the one of that page."""
+    if _class(hwnd).startswith("Chrome_WidgetWin"):
+        return [hwnd]
+    found = [h for h in children(hwnd) if _class(h).startswith("Chrome_WidgetWin")]
+    return [h for h in found if not any(user32.IsChild(wintypes.HWND(h), wintypes.HWND(o)) for o in found)]
+
+
+def shows_page(hwnd) -> bool:
+    """Is this a browser, or a program with a web page in a good part of its window?"""
+    size = lambda h: (lambda l, t, r, b: (r - l) * (b - t))(*window_rect(h))
+    return any(h == hwnd or 4 * size(h) >= size(hwnd) for h in web_views(hwnd))
+
+
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD), ("hwndActive", wintypes.HWND),
+                ("hwndFocus", wintypes.HWND), ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+                ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND), ("rcCaret", wintypes.RECT)]
+
+
+def captures(hwnd) -> int:
+    """The window that gets all mouse input of this window's thread at the moment, 0 if none."""
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    thread = user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), None)
+    return user32.GetGUIThreadInfo(thread, ctypes.byref(info)) and info.hwndCapture or 0
+
+
+def focus_in(hwnd) -> int:
+    """The window that has the keyboard focus within a window's program part (0 = none)."""
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    if not user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), None), ctypes.byref(info)):
+        return 0
+    return info.hwndFocus or 0
 
 
 def window_at(x: int, y: int) -> int:
     h = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
     return top_level(h) if h else 0
+
+
+def _click_title(hwnd) -> None:
+    """Activate a window like a person does: with a click on its title bar."""
+    l, t, r, b = window_rect(hwnd)
+    lparam = lambda x, y: ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+    hit = ctypes.c_size_t()
+    for y in range(t + 6, min(b, t + 46), 8):
+        for x in range((l + r) // 2, r - 150, 40):
+            if window_at(x, y) == hwnd and user32.SendMessageTimeoutW(
+                    wintypes.HWND(hwnd), 0x0084, 0, wintypes.LPARAM(lparam(x, y)), 2, 300, ctypes.byref(hit)) \
+                    and hit.value == 2:  # WM_NCHITTEST, HTCAPTION
+                at = cursor_pos()
+                click(x, y)
+                time.sleep(0.1)
+                move(*at)
+                return
+
+
+def _activate(hwnd, raise_it: bool = False) -> None:
+    """Make a window the active one. Only the program in front may do that, so this thread joins
+    it for a moment."""
+    cur, fg = kernel32.GetCurrentThreadId(), foreground()
+    thread = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+    attached = bool(thread and thread != cur and user32.AttachThreadInput(cur, thread, True))
+    try:
+        if raise_it:
+            user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    finally:
+        if attached:
+            user32.AttachThreadInput(cur, thread, False)
+
+
+def takes_no_keys(hwnd) -> bool:
+    """Is this window in front, but without the keyboard? That happens when another one came
+    forward and was sent back within milliseconds: this one then hears that it is not active any
+    more only after it has become active again."""
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    known = user32.GetGUIThreadInfo(0, ctypes.byref(info)) and info.hwndActive  # of the program that gets the keys
+    return not known and foreground() == hwnd and not user32.IsHungAppWindow(hwnd)
+
+
+def _leads(hwnd) -> bool:
+    """Is this the foreground window, or has it given that to a dialog or a bar of its own?"""
+    h = foreground()
+    for _ in range(8):
+        if not h or h == hwnd:
+            break
+        h = owner(h)
+    return h == hwnd != 0
 
 
 def focus_window(hwnd) -> bool:
@@ -457,29 +825,54 @@ def focus_window(hwnd) -> bool:
         user32.ShowWindow(hwnd, 9)  # SW_RESTORE
         time.sleep(0.25)
     if foreground() == hwnd:
+        if takes_no_keys(hwnd):
+            user32.SetForegroundWindow(hwnd)
         return True
-    fg = foreground()
-    cur = kernel32.GetCurrentThreadId()
-    fg_thread = user32.GetWindowThreadProcessId(fg, None) if fg else 0
-    attached = False
-    if fg_thread and fg_thread != cur:
-        attached = bool(user32.AttachThreadInput(cur, fg_thread, True))
-    try:
-        user32.BringWindowToTop(hwnd)
-        user32.SetForegroundWindow(hwnd)
-    finally:
-        if attached:
-            user32.AttachThreadInput(cur, fg_thread, False)
+    _activate(hwnd, True)
     time.sleep(0.1)
-    if foreground() != hwnd:
+    if not _leads(hwnd):
         # Tapping Alt lets this process change the foreground window.
         _send([_key(0x12), _key(0x12, 0, KEYEVENTF_KEYUP)])
         user32.SetForegroundWindow(hwnd)
         time.sleep(0.1)
-    if foreground() != hwnd:
+    if not _leads(hwnd):
         user32.SwitchToThisWindow(hwnd, True)
         time.sleep(0.2)
-    return foreground() == hwnd
+    if not _leads(hwnd):
+        _click_title(hwnd)  # a notification that wants an answer keeps the focus otherwise
+    if takes_no_keys(hwnd):
+        user32.SetForegroundWindow(hwnd)
+    # Windows lets no other program come forward by itself while the front one is in use, that
+    # is, after it got some input. The steps above lift that lock, and a browser clicked in the
+    # background would jump to the front. A key that does not exist puts it back.
+    _send([_key(0xE8), _key(0xE8, 0, KEYEVENTF_KEYUP)])
+    return _leads(hwnd)
+
+
+_front_locks: set[str] = set()
+
+
+def lock_front(on: bool, why: str) -> None:
+    """Ask Windows to let no program bring itself to the front (the person still can). Locks for
+    different reasons can overlap: the end of the last one ends it."""
+    if on:
+        _front_locks.add(why)
+        _send([_key(0xE8), _key(0xE8, 0, KEYEVENTF_KEYUP)])  # only who sent the last input may ask
+    else:
+        _front_locks.discard(why)
+    if on or not _front_locks:
+        user32.LockSetForegroundWindow(1 if on else 2)
+
+
+def hand_back(hwnd) -> None:
+    """Make the person's window the active one again, at once."""
+    _activate(hwnd)
+    _send([_key(0xE8), _key(0xE8, 0, KEYEVENTF_KEYUP)])  # see focus_window
+    end = time.time() + 0.06
+    while time.time() < end and foreground() == hwnd:
+        time.sleep(0.004)
+        if takes_no_keys(hwnd):
+            user32.SetForegroundWindow(hwnd)  # not joined to its thread: that would do nothing
 
 
 # ---------------------------------------------------------------- pause switch

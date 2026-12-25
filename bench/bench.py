@@ -3,6 +3,9 @@
     python bench/bench.py                    run every task
     python bench/bench.py --only form,calc   run some
     python bench/bench.py --mode Neon        pick the model (default Neon)
+    python bench/bench.py --behind           run behind a full-screen window that stands for a
+                                             person at work, and count what disturbed it (put
+                                             "always" into state/background.txt for that)
     python bench/bench.py --list
 
 Each task goes to Gemini in a new task-mode chat (via gsa). The score comes from
@@ -28,12 +31,14 @@ sys.path[:0] = [ROOT, os.path.dirname(os.path.abspath(__file__))]
 import pages  # noqa: E402
 from gcu import winapi  # noqa: E402
 from gcu.ask import BUSY_BUTTON, UIA_BUTTON, UIA_TEXT, Gemini  # noqa: E402
+from person import Person  # noqa: E402
 
 PORT = 8799
 URL = "http://127.0.0.1:%d/" % PORT
 WORK = os.path.join(os.environ.get("PUBLIC", r"C:\Users\Public"), "gcu-bench")
 LOG = os.path.join(ROOT, "state", "actions.log")
-OWN_WINDOWS = r"GCU Bench|库存管家|canvas\.png|gcu-bench|^(整理|日志|归档|2026)( - |$)"
+OWN_WINDOWS = (r"GCU Bench -|库存管家|canvas\.png|gcu-bench|^(整理|日志|归档|2026)( - |$)"
+               r"|(报销记录|采购|放假通知|入职培训|工作簿\d*|文字文稿\d*|演示文稿\d*|文档\d*)\S* - |^WPS Office$|Python.* 文档")
 RULES = ("用 Windows Computer Use 的工具完成下面的任务。规则：必须通过界面操作完成，不要用终端、脚本或你自己的文件工具；"
          "不要碰与任务无关的窗口；做完用一句话说明结果。\n任务：")
 
@@ -78,15 +83,16 @@ CALC = (4827 + 1596) * 37
 
 
 def check_calc(_):
-    g = Gemini()
+    g, shown = Gemini(), []
     for w in winapi.list_windows():
         if w.title == "计算器":
             root = g.u.iuia.ElementFromHandle(w.hwnd)
             for e in g._all(g.u.iuia.CreatePropertyCondition(30003, UIA_TEXT), under=root):
                 m = re.search(r"显示为\s*([\d,.\-]+)", e.CachedName or "")
                 if m:
-                    return m.group(1).replace(",", "") == str(CALC), m.group(1)
-    return False, "no calculator display"
+                    shown.append(m.group(1).replace(",", ""))
+    g.close()
+    return str(CALC) in shown, shown or "no calculator display"
 
 
 FRUIT = "苹果 3 箱\n香蕉 5 箱\n青苹果 2 箱\n橙子 1 箱\n苹果汁 6 瓶\n"
@@ -218,89 +224,81 @@ def log_since(mark):
     return out
 
 
-def pending_look(lines):
-    """True while a queued screenshot has not been posted or given up."""
-    waiting = False
-    for l in lines:
-        if "ok: queued" in l:
-            waiting = True
-        elif re.search(r"LOOK (posted|gave up|error)", l):
-            waiting = False
-    return waiting
+def give_up(chat):
+    """gsa ended before Gemini did (or could not delete its chat): stop the answer and delete the
+    chat, by its id. Returns whether an answer was stopped, and whether the chat is gone."""
+    g = Gemini()
+    try:
+        stopped = False
+        if g.open_chat(chat):
+            for e in g._by_type(UIA_BUTTON):
+                if e.CachedName == BUSY_BUTTON:
+                    g._invoke(e)
+                    stopped = True
+                    time.sleep(2)
+        return stopped, g.delete_chat(chat)
+    finally:
+        g.close()
 
 
-def settle(g, mark, deadline):
-    """A look ends Gemini's reply; the posted screenshot starts another. Wait until all is quiet."""
-    last, since = None, time.time()
-    while time.time() < deadline:
-        time.sleep(2)
-        try:
-            reps = g.replies()
-            text = g.reply_text(reps[-1]) if reps else ""
-            busy = g.busy()
-        except Exception:  # noqa: BLE001 - the page is redrawing
-            continue
-        lines = log_since(mark)
-        now = (text, len(lines))
-        if busy or now != last or pending_look(lines):
-            last, since = now, time.time()
-        elif time.time() - since >= 12:
-            return text, True
-    return (last or ("",))[0], False
-
-
-def stop(g):
-    for e in g._by_type(UIA_BUTTON):
-        if e.CachedName == BUSY_BUTTON:
-            g._invoke(e)
-            time.sleep(2)
-            return True
-    return False
-
-
-def close_windows(before):
+def close_windows(before, since):
     """Close the bench's own windows that appeared during a task, and no others."""
-    for w in winapi.list_windows():
-        if w.hwnd in before or not re.search(OWN_WINDOWS, w.title):
-            continue
+    def mine():
+        return [w for w in winapi.list_windows() if w.hwnd not in before and re.search(OWN_WINDOWS, w.title)]
+
+    for w in mine():
         winapi.user32.PostMessageW(w.hwnd, 0x0010, 0, 0)  # WM_CLOSE
     time.sleep(1.5)
+    left = mine()
+    for w in left:  # it asks whether to save, say: end the program, if the task started it and it has nothing else open
+        others = [x for x in winapi.list_windows() if x.pid == w.pid and x.hwnd not in {y.hwnd for y in left}]
+        if winapi.process_started(w.pid) >= since and all(winapi.user32.GetWindow(x.hwnd, 4) for x in others):  # GW_OWNER
+            subprocess.run(["taskkill", "/F", "/PID", str(w.pid)], capture_output=True)
 
 
-def run_task(task, mode, budget):
+def run_task(task, mode, budget, rules=RULES, screen=True, person=None, shell_ok=False):
+    """screen: the task must be done with the computer-use tools. shell_ok: a terminal may be used."""
     name, kind, prompt, setup, check = task
     pages.STATE.pop(name, None)
     before = {w.hwnd for w in winapi.list_windows()}
     if setup:
         setup()
+    if person:
+        person.take()
     mark, t0 = time.strftime("%Y-%m-%d %H:%M:%S"), time.time()
     env = dict(os.environ, PYTHONUTF8="1", PYTHONPATH=ROOT)
-    p = subprocess.run([sys.executable, "-m", "gcu.ask", "--task", "Desktop", "--mode", mode, "--timeout", str(budget), RULES + prompt],
+    p = subprocess.run([sys.executable, "-m", "gcu.ask", "--task", "Desktop", "--mode", mode, "--timeout", str(budget),
+                        "--cleanup", rules + prompt],
                        capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, cwd=ROOT)
-    g = Gemini()
-    reply, quiet = p.stdout.strip(), p.returncode == 0
-    if quiet and any(" CALL look" in l for l in log_since(mark)):
-        reply, quiet = settle(g, mark, t0 + budget)
     seconds = time.time() - t0
-    stopped = stop(g) if not quiet else False
+    reply, quiet = p.stdout.strip(), p.returncode == 0
+    chat = (re.findall(r"^\[chat: ([\w-]+)\]", p.stderr, re.M) or [""])[-1]  # only ever this one is deleted
+    stopped, deleted = False, "[chat deleted: %s]" % chat in p.stderr
+    if chat and not deleted:
+        stopped, deleted = give_up(chat)
     try:
-        passed, found = check(None)
+        passed, found = check(reply)
     except Exception as ex:  # noqa: BLE001
         passed, found = False, repr(ex)
     lines = log_since(mark)
     calls = [re.search(r" CALL (\w+)", l).group(1) for l in lines if re.search(r" CALL (\w+)", l)]
     shell = any(re.search(r'CALL open_app .*(powershell|cmd|terminal|wt\b)', l, re.I) for l in lines)
-    title = g.current_title()
-    deleted = bool(title) and g.delete_chat(title, prefer_open=True)
-    close_windows(before)
-    r = {"task": name, "kind": kind, "passed": bool(passed) and not shell and bool(calls), "seconds": round(seconds),
+    focus = person.take() if person else None
+    close_windows(before, t0)
+    if person:
+        time.sleep(0.5)
+        person.take()
+    r = {"task": name, "kind": kind, "passed": bool(passed) and (shell_ok or not shell) and bool(calls) == screen, "seconds": round(seconds),
          "calls": len(calls), "looks": calls.count("look"), "refused": sum("  refused:" in l for l in lines),
          "timed_out": not quiet, "stopped": stopped, "used_shell": shell, "found": found, "reply": reply[-600:],
-         "nudges": p.stderr.count("seemed stuck"), "error": p.stderr.strip()[-400:] if p.returncode else "",
-         "chat": title, "chat_deleted": deleted, "log": lines}
+         "focus": focus, "error": p.stderr.strip()[-400:] if p.returncode else "", "chat": chat, "chat_deleted": deleted,
+         "log": lines}
     print("%-9s %s  %4ds  %2d calls  %d looks  %d refused%s%s" % (
         name, "PASS" if r["passed"] else "FAIL", r["seconds"], r["calls"], r["looks"], r["refused"],
-        "  TIMEOUT" if r["timed_out"] else "", "" if deleted else "  chat NOT deleted: %s" % title), flush=True)
+        "  TIMEOUT" if r["timed_out"] else "", "" if deleted else "  chat NOT deleted: %s" % (chat or "its id is not known")), flush=True)
+    if focus:
+        print("          the person's window: %d times not active, %.1f s in all, longest %.1f s %s; mouse moved %d times" % (
+            focus["times"], focus["seconds"], focus["longest"], focus["by"] or "", focus["mouse"]), flush=True)
     if not r["passed"]:
         print("          found: %s\n          reply: %s" % (str(found)[:300], reply[-250:].replace("\n", " ")), flush=True)
     return r
@@ -312,6 +310,7 @@ def main():
     ap.add_argument("--mode", default="Neon")
     ap.add_argument("--budget", type=int, default=600, help="seconds per task")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--behind", action="store_true", help="run behind a full-screen window and count what disturbs it")
     ap.add_argument("--serve", action="store_true", help="only serve the web pages (to look at them)")
     a = ap.parse_args()
     if a.list:
@@ -330,14 +329,16 @@ def main():
     out = os.path.join(ROOT, "state", "bench")
     os.makedirs(out, exist_ok=True)
     file = os.path.join(out, time.strftime("%Y%m%d-%H%M%S") + ".json")
-    results = []
+    results, person = [], Person() if a.behind else None
     for t in TASKS:
         if only and t[0] not in only:
             continue
-        results.append(run_task(t, a.mode, a.budget))
+        results.append(run_task(t, a.mode, a.budget, person=person))
         write(file, json.dumps({"mode": a.mode, "results": results}, ensure_ascii=False, indent=1))
     print("\n%d / %d passed, %d min in all. Details: %s" % (sum(r["passed"] for r in results), len(results),
                                                       sum(r["seconds"] for r in results) / 60, file))
+    if person:
+        person.close()
 
 
 if __name__ == "__main__":
